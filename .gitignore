@@ -13,6 +13,14 @@ scratch/
 node_modules/
 **/node_modules/
 
+# Ignore TaintFlow incremental cache, databases, and VSIX packages
+.taintflow/
+**/.taintflow/
+*.redb
+**/*.redb
+*.vsix
+**/*.vsix
+
 # Ignore internal logging, coverage and build temps
 internal/
 tmp/

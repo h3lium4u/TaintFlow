@@ -1,0 +1,14 @@
+.git/**
+.github/**
+.taintflow/**
+.vscode-test/**
+**/*.redb
+**/*.vsix
+**/*.ts
+**/*.map
+bin/taintflow-cli-linux
+bin/taintflow-cli-macos
+client/src/**
+docs/**
+node_modules/**
+tsconfig.json

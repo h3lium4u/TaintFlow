@@ -14,7 +14,17 @@ members = [
     "crates/ir",
     "crates/semantic_rules",
     "crates/v2-export-adapter",
-    "crates/v2-refiner-domain"
+    "crates/v2-refiner-domain",
+    "crates/tf-arena",
+    "crates/tf-summary",
+    "crates/tf-gaps",
+    "crates/tf-memory",
+    "crates/tf-intel",
+    "crates/tf-oracle"
 ]
 
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
 

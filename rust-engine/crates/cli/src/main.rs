@@ -78,6 +78,14 @@ struct SarifRule {
 }
 
 #[derive(Serialize)]
+struct SarifResultProperties {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trust_level: Option<String>,
+}
+
+#[derive(Serialize)]
 struct SarifResult {
     #[serde(rename = "ruleId")]
     rule_id: String,
@@ -88,6 +96,8 @@ struct SarifResult {
     suppressions: Option<Vec<SarifSuppression>>,
     #[serde(rename = "codeFlows", skip_serializing_if = "Option::is_none")]
     code_flows: Option<Vec<SarifCodeFlow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<SarifResultProperties>,
 }
 
 #[derive(Serialize)]
@@ -491,7 +501,7 @@ fn trace_backwards(
 }
 
 fn analyse_code(code: &str, file_path: &str, language: &str) -> Vec<Finding> {
-    analyse_code_with_registry(code, file_path, language, None)
+    analyse_code_with_registry(code, file_path, language, None, None)
 }
 
 fn analyse_code_with_registry(
@@ -499,6 +509,7 @@ fn analyse_code_with_registry(
     file_path: &str,
     language: &str,
     registry: Option<std::sync::Arc<taint::models::ActiveModelRegistry>>,
+    summary_registry: Option<std::sync::Arc<taint::summary::ProjectSummaryRegistry>>,
 ) -> Vec<Finding> {
     let parsed = UnifiedParser::parse(code, language);
     match parsed {
@@ -507,9 +518,13 @@ fn analyse_code_with_registry(
             let normalized = norm.normalize(&ast, language);
             // 1. Taint analysis
             let mut taint_engine = TaintEngine::new(10, 5, 200);
+            taint_engine.file_path = Some(file_path.to_string());
             taint_engine.language = Some(language.to_string());
             if let Some(ref reg) = registry {
                 taint_engine.model_registry = Some(reg.clone());
+            }
+            if let Some(ref sreg) = summary_registry {
+                taint_engine.summary_registry = Some(sreg.clone());
             }
             // Build CHA table from source text before propagation
             taint_engine.build_cha_from_code(code);
@@ -520,6 +535,9 @@ fn analyse_code_with_registry(
             rule_engine.language = Some(language.to_string());
             if let Some(ref reg) = registry {
                 rule_engine.model_registry = Some(reg.clone());
+            }
+            if let Some(ref sreg) = summary_registry {
+                rule_engine.summary_registry = Some(sreg.clone());
             }
             evaluate_rules_recursive(&mut rule_engine, file_path, &normalized, &taint_engine);
             let mut findings = rule_engine.get_findings();
@@ -1016,6 +1034,15 @@ fn build_sarif(findings: &[Finding]) -> SarifReport {
             }]);
         }
 
+        let properties = if f.provenance.is_some() || f.trust_level.is_some() {
+            Some(SarifResultProperties {
+                provenance: f.provenance.clone(),
+                trust_level: f.trust_level.clone(),
+            })
+        } else {
+            None
+        };
+
         results.push(SarifResult {
             rule_id,
             level,
@@ -1035,6 +1062,7 @@ fn build_sarif(findings: &[Finding]) -> SarifReport {
             }],
             suppressions,
             code_flows,
+            properties,
         });
     }
 
@@ -1065,6 +1093,38 @@ fn main() {
         return;
     }
 
+    // Cache management subcommand: taintflow-cli cache compact [--cache-dir <path>]
+    if args.len() >= 2 && args[1] == "cache" {
+        if args.len() == 2 || args[2..].iter().any(|a| a == "--help" || a == "-h") {
+            print_cache_usage();
+            return;
+        }
+        if args[2] == "compact" {
+            run_cache_compact_mode(&args[3..]);
+            return;
+        }
+    }
+
+    // Persistent incremental JSON-RPC/NDJSON daemon over stdin/stdout
+    if args.len() >= 2 && args[1] == "daemon" {
+        if args[2..].iter().any(|a| a == "--help" || a == "-h") {
+            print_daemon_usage();
+            return;
+        }
+        run_daemon_mode(&args[2..]);
+        return;
+    }
+
+    // Knowledge-gap ledger subcommand: taintflow-cli gaps <path>
+    if args.len() >= 2 && args[1] == "gaps" {
+        if args.len() == 2 || args[2..].iter().any(|a| a == "--help" || a == "-h") {
+            print_gaps_usage();
+            return;
+        }
+        run_gaps_mode(&args[2..]);
+        return;
+    }
+
     // Scanner mode: taintflow-cli scan <path> [--format text|json|sarif] [--severity HIGH] [--output file]
     if args.len() >= 3 && args[1] == "scan" {
         let scan_path = PathBuf::from(&args[2]);
@@ -1073,10 +1133,12 @@ fn main() {
         let mut output_file: Option<String> = None;
         let mut scan_tests = false;
         let mut models_dir: Option<PathBuf> = None;
+        let mut intel_cfg = tf_intel::IntelConfig::default();
 
         let mut i = 3;
         while i < args.len() {
-            match args[i].as_str() {
+            let arg = args[i].as_str();
+            match arg {
                 "--format" => {
                     if let Some(f) = args.get(i + 1) {
                         format = match f.as_str() {
@@ -1106,7 +1168,73 @@ fn main() {
                 "--scan-tests" => {
                     scan_tests = true;
                 }
-                _ => {}
+                "--intel" => {
+                    if let Some(m) = args.get(i + 1) {
+                        if let Some(mode) = tf_intel::IntelMode::parse(m) {
+                            intel_cfg.mode = mode;
+                        }
+                        i += 1;
+                    }
+                }
+                "--cache-dir" => {
+                    if let Some(d) = args.get(i + 1) {
+                        intel_cfg.cache_dir = Some(PathBuf::from(d));
+                        i += 1;
+                    }
+                }
+                "--no-cache" => {
+                    intel_cfg.no_cache = true;
+                }
+                "--cache-audit" => {
+                    if let Some(r) = args.get(i + 1) {
+                        if let Ok(rate) = r.parse::<f64>() {
+                            intel_cfg.cache_audit_rate = rate.clamp(0.0, 1.0);
+                        }
+                        i += 1;
+                    }
+                }
+                "--mutation-mode" => {
+                    if let Some(mm) = args.get(i + 1) {
+                        intel_cfg.mutation_mode = match mm.to_ascii_lowercase().as_str() {
+                            "aliased" => tf_summary::MutationMode::Aliased,
+                            _ => tf_summary::MutationMode::Receiver,
+                        };
+                        i += 1;
+                    }
+                }
+                "--tier1-budget" => {
+                    if let Some(b) = args.get(i + 1) {
+                        if let Ok(budget) = b.parse::<usize>() {
+                            intel_cfg.tier1_budget = budget;
+                        }
+                        i += 1;
+                    }
+                }
+                "--stats" => {
+                    intel_cfg.emit_stats = true;
+                }
+                _ => {
+                    if let Some(val) = arg.strip_prefix("--intel=") {
+                        if let Some(mode) = tf_intel::IntelMode::parse(val) {
+                            intel_cfg.mode = mode;
+                        }
+                    } else if let Some(val) = arg.strip_prefix("--cache-dir=") {
+                        intel_cfg.cache_dir = Some(PathBuf::from(val));
+                    } else if let Some(val) = arg.strip_prefix("--cache-audit=") {
+                        if let Ok(rate) = val.parse::<f64>() {
+                            intel_cfg.cache_audit_rate = rate.clamp(0.0, 1.0);
+                        }
+                    } else if let Some(val) = arg.strip_prefix("--mutation-mode=") {
+                        intel_cfg.mutation_mode = match val.to_ascii_lowercase().as_str() {
+                            "aliased" => tf_summary::MutationMode::Aliased,
+                            _ => tf_summary::MutationMode::Receiver,
+                        };
+                    } else if let Some(val) = arg.strip_prefix("--tier1-budget=") {
+                        if let Ok(budget) = val.parse::<usize>() {
+                            intel_cfg.tier1_budget = budget;
+                        }
+                    }
+                }
             }
             i += 1;
         }
@@ -1142,8 +1270,9 @@ fn main() {
         let files = collect_files(&scan_path, &ignore_dirs, scan_tests);
         let scanned = files.len();
 
-        // Analyse each file
-        let mut all_findings: Vec<Finding> = Vec::new();
+        // Multi-file semantic inference pre-pass:
+        // Pre-indexes function summaries across all project files to resolve cross-file dataflow.
+        let mut project_summaries = taint::summary::ProjectSummaryRegistry::new();
         for file in &files {
             let ext = file
                 .extension()
@@ -1153,11 +1282,88 @@ fn main() {
             if let Ok(code) = fs::read_to_string(file) {
                 let lang = detect_language(&code, &ext);
                 let path_str = file.to_string_lossy().to_string();
-                let mut findings =
-                    analyse_code_with_registry(&code, &path_str, lang, registry.clone());
+                project_summaries.index_code(
+                    &path_str,
+                    &code,
+                    lang,
+                    registry.as_ref().map(|r| r.as_ref()),
+                );
+            }
+        }
+        // Multi-hop transitive resolution pass:
+        // Connects multi-hop call chains (e.g. Controller -> Service -> DAO -> Sink) until fixpoint.
+        project_summaries.resolve_inter_summary_dependencies();
+
+        let summary_registry = if project_summaries.is_empty() {
+            None
+        } else {
+            Some(std::sync::Arc::new(project_summaries))
+        };
+
+        // Analyse each file
+        let mut all_findings: Vec<Finding> = Vec::new();
+        let mut intel_files: Vec<tf_intel::IntelSourceFile> = Vec::new();
+        for file in &files {
+            let ext = file
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_string();
+            if let Ok(code) = fs::read_to_string(file) {
+                let lang = detect_language(&code, &ext);
+                let path_str = file.to_string_lossy().to_string();
+                let mut findings = analyse_code_with_registry(
+                    &code,
+                    &path_str,
+                    lang,
+                    registry.clone(),
+                    summary_registry.clone(),
+                );
                 // Apply severity filter
                 findings.retain(|f| severity_level(&f.severity) >= min_severity);
                 all_findings.append(&mut findings);
+
+                if intel_cfg.mode != tf_intel::IntelMode::Off {
+                    intel_files.push(tf_intel::IntelSourceFile {
+                        file_path: path_str,
+                        code,
+                        language: lang.to_string(),
+                    });
+                }
+            }
+        }
+
+        // Additive Persistent Incremental Semantic Intelligence Layer (gated behind --intel != off)
+        if intel_cfg.mode != tf_intel::IntelMode::Off {
+            if intel_cfg.cache_dir.is_none() {
+                intel_cfg.cache_dir = Some(base.join(".taintflow").join("cache.redb"));
+            }
+            let reg_ref = registry.as_ref().map(|r| r.as_ref());
+            let intel_attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tf_intel::run_intelligence_pass(&intel_files, &all_findings, reg_ref, &intel_cfg)
+            }));
+            match intel_attempt {
+                Ok(mut intel_res) => {
+                    intel_res
+                        .findings
+                        .retain(|f| severity_level(&f.severity) >= min_severity);
+                    all_findings = intel_res.findings;
+                    if let Some(diff) = &intel_res.shadow_diff {
+                        if let Ok(diff_json) = serde_json::to_string_pretty(diff) {
+                            eprintln!("[taintflow-intel shadow-diff]\n{}", diff_json);
+                        }
+                    }
+                    if intel_cfg.emit_stats {
+                        if let Ok(stats_json) = serde_json::to_string_pretty(&intel_res.stats) {
+                            eprintln!("[taintflow-stats]\n{}", stats_json);
+                        }
+                    }
+                }
+                Err(_) => {
+                    eprintln!(
+                        "[taintflow-intel] warning: intelligence pass failed; failing open to classic results."
+                    );
+                }
             }
         }
 
@@ -1208,9 +1414,472 @@ fn main() {
         "  taintflow-cli scan <path> --models-dir <dir>      # load external JSON model packs"
     );
     eprintln!(
+        "  taintflow-cli scan <path> --intel <off|shadow|on> [--cache-dir <p>] [--no-cache] [--cache-audit <r>] [--mutation-mode <receiver|aliased>] [--stats]"
+    );
+    eprintln!(
+        "  taintflow-cli gaps <path>                         # ranked knowledge-gap report"
+    );
+    eprintln!(
+        "  taintflow-cli cache compact [--cache-dir <path>]  # compact persistent summary cache"
+    );
+    eprintln!(
+        "  taintflow-cli daemon --workspace <path> --intel <shadow|on> [--mutation-mode <receiver|aliased>] [--cache-dir <path>]"
+    );
+    eprintln!(
         "  taintflow-cli --extract [--models-dir <dir>]      # feature extraction mode (stdin)"
     );
     std::process::exit(1);
+}
+
+fn print_daemon_usage() {
+    println!("TaintFlow Persistent Incremental Daemon (NDJSON over stdin/stdout)");
+    println!();
+    println!("Usage:");
+    println!(
+        "  taintflow-cli daemon --workspace <path> [--intel <shadow|on>] [--mutation-mode <receiver|aliased>] [--cache-dir <path>] [--models-dir <dir>] [--scan-tests]"
+    );
+    println!();
+    println!("Supported JSON-RPC/NDJSON Methods:");
+    println!("  {{\"id\": 1, \"method\": \"scan_workspace\"}}");
+    println!("  {{\"id\": 2, \"method\": \"did_save\", \"params\": {{\"files\": [\"<path>\"]}}}}");
+    println!("  {{\"id\": 3, \"method\": \"gaps\"}}");
+    println!("  {{\"id\": 4, \"method\": \"shutdown\"}}");
+}
+
+fn print_gaps_usage() {
+    println!("TaintFlow Knowledge-Gap Ledger");
+    println!();
+    println!("Usage:");
+    println!(
+        "  taintflow-cli gaps <path> [--limit <n>] [--cache-dir <path>] [--no-cache] [--scan-tests]"
+    );
+}
+
+fn print_cache_usage() {
+    println!("TaintFlow Persistent Summary Cache");
+    println!();
+    println!("Usage:");
+    println!("  taintflow-cli cache compact [--cache-dir <path>]");
+}
+
+fn run_daemon_mode(args: &[String]) {
+    use std::collections::BTreeMap;
+    use std::io::{BufRead, Write};
+    use std::time::Instant;
+
+    let mut workspace = PathBuf::from(".");
+    let mut models_dir: Option<PathBuf> = None;
+    let mut scan_tests = false;
+    let mut intel_cfg = tf_intel::IntelConfig {
+        mode: tf_intel::IntelMode::Shadow,
+        emit_stats: true,
+        ..tf_intel::IntelConfig::default()
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--workspace" => {
+                if let Some(p) = args.get(i + 1) {
+                    workspace = PathBuf::from(p);
+                    i += 1;
+                }
+            }
+            "--intel" => {
+                if let Some(m) = args.get(i + 1) {
+                    if let Some(mode) = tf_intel::IntelMode::parse(m) {
+                        intel_cfg.mode = mode;
+                    }
+                    i += 1;
+                }
+            }
+            "--mutation-mode" => {
+                if let Some(mm) = args.get(i + 1) {
+                    intel_cfg.mutation_mode = match mm.to_ascii_lowercase().as_str() {
+                        "aliased" => tf_summary::MutationMode::Aliased,
+                        _ => tf_summary::MutationMode::Receiver,
+                    };
+                    i += 1;
+                }
+            }
+            "--cache-dir" => {
+                if let Some(d) = args.get(i + 1) {
+                    intel_cfg.cache_dir = Some(PathBuf::from(d));
+                    i += 1;
+                }
+            }
+            "--no-cache" => intel_cfg.no_cache = true,
+            "--scan-tests" => scan_tests = true,
+            "--models-dir" => {
+                if let Some(m) = args.get(i + 1) {
+                    models_dir = Some(PathBuf::from(m));
+                    i += 1;
+                }
+            }
+            "--tier1-budget" => {
+                if let Some(b) = args.get(i + 1) {
+                    if let Ok(budget) = b.parse::<usize>() {
+                        intel_cfg.tier1_budget = budget;
+                    }
+                    i += 1;
+                }
+            }
+            _ => {
+                if let Some(v) = a.strip_prefix("--workspace=") {
+                    workspace = PathBuf::from(v);
+                } else if let Some(v) = a.strip_prefix("--intel=") {
+                    if let Some(mode) = tf_intel::IntelMode::parse(v) {
+                        intel_cfg.mode = mode;
+                    }
+                } else if let Some(v) = a.strip_prefix("--mutation-mode=") {
+                    intel_cfg.mutation_mode = match v.to_ascii_lowercase().as_str() {
+                        "aliased" => tf_summary::MutationMode::Aliased,
+                        _ => tf_summary::MutationMode::Receiver,
+                    };
+                } else if let Some(v) = a.strip_prefix("--cache-dir=") {
+                    intel_cfg.cache_dir = Some(PathBuf::from(v));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if intel_cfg.mode == tf_intel::IntelMode::Off {
+        intel_cfg.mode = tf_intel::IntelMode::Shadow;
+    }
+
+    let base = if workspace.is_dir() {
+        workspace.clone()
+    } else {
+        workspace
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    if intel_cfg.cache_dir.is_none() {
+        intel_cfg.cache_dir = Some(base.join(".taintflow").join("cache.redb"));
+    }
+
+    let registry = models_dir.as_ref().and_then(|dir| {
+        if dir.is_dir() {
+            let reg = taint::models::ActiveModelRegistry::load_from_dir(dir);
+            if reg.is_empty() {
+                None
+            } else {
+                Some(std::sync::Arc::new(reg))
+            }
+        } else {
+            None
+        }
+    });
+
+    // Keep persistent RedbSummaryStore + compact file source map + GapLedger resident in memory.
+    let store: Option<tf_intel::RedbSummaryStore> = if intel_cfg.no_cache {
+        None
+    } else {
+        let p = intel_cfg.cache_dir.as_deref().unwrap();
+        tf_intel::RedbSummaryStore::open_or_recover(p).ok()
+    };
+
+    let mut resident_files: BTreeMap<String, tf_intel::IntelSourceFile> = BTreeMap::new();
+    let mut last_gaps = tf_intel::GapLedger::new();
+
+    let execute_scan = |files_map: &BTreeMap<String, tf_intel::IntelSourceFile>,
+                        store_opt: Option<&tf_intel::RedbSummaryStore>,
+                        cfg: &tf_intel::IntelConfig|
+     -> (serde_json::Value, tf_intel::GapLedger) {
+        let t0 = Instant::now();
+        let reg_ref = registry.as_ref().map(|r| r.as_ref());
+        let mut project_summaries = taint::summary::ProjectSummaryRegistry::new();
+        for f in files_map.values() {
+            project_summaries.index_code(&f.file_path, &f.code, &f.language, reg_ref);
+        }
+        project_summaries.resolve_inter_summary_dependencies();
+        let summary_registry = if project_summaries.is_empty() {
+            None
+        } else {
+            Some(std::sync::Arc::new(project_summaries))
+        };
+
+        let mut classic_findings: Vec<Finding> = Vec::new();
+        let mut intel_input: Vec<tf_intel::IntelSourceFile> = Vec::with_capacity(files_map.len());
+        for f in files_map.values() {
+            let mut fnds = analyse_code_with_registry(
+                &f.code,
+                &f.file_path,
+                &f.language,
+                registry.clone(),
+                summary_registry.clone(),
+            );
+            classic_findings.append(&mut fnds);
+            intel_input.push(f.clone());
+        }
+
+        let store_ref: Option<&dyn tf_intel::SummaryStore> =
+            store_opt.map(|s| s as &dyn tf_intel::SummaryStore);
+        let res = tf_intel::run_intelligence_pass_with_store(
+            &intel_input,
+            &classic_findings,
+            reg_ref,
+            cfg,
+            store_ref,
+        );
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+
+        let report = ScanReport {
+            scan_version: "1.0.0",
+            scanned_files: files_map.len(),
+            total_findings: res.findings.len(),
+            supported_cwes: vec![
+                "CWE-22", "CWE-78", "CWE-79", "CWE-89", "CWE-113", "CWE-327", "CWE-502",
+                "CWE-798", "CWE-918",
+            ],
+            findings: res.findings,
+        };
+        let mut val = serde_json::to_value(&report).unwrap_or_default();
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("elapsed_ms".to_string(), serde_json::json!(elapsed_ms));
+            obj.insert("stats".to_string(), serde_json::to_value(&res.stats).unwrap_or_default());
+        }
+        (val, res.gap_ledger)
+    };
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out_lock = stdout.lock();
+
+    for line_res in stdin.lock().lines() {
+        let Ok(line) = line_res else {
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: serde_json::Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(err) => {
+                let _ = writeln!(
+                    out_lock,
+                    "{}",
+                    serde_json::json!({ "id": null, "error": { "code": -32700, "message": err.to_string() } })
+                );
+                let _ = out_lock.flush();
+                continue;
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+
+        match method {
+            "scan_workspace" => {
+                resident_files.clear();
+                let ignore_dirs = check_taintignore(&base);
+                let files = collect_files(&workspace, &ignore_dirs, scan_tests);
+                for file in &files {
+                    let ext = file
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if let Ok(code) = fs::read_to_string(file) {
+                        let lang = detect_language(&code, &ext);
+                        let path_str = file.to_string_lossy().to_string();
+                        resident_files.insert(
+                            path_str.clone(),
+                            tf_intel::IntelSourceFile {
+                                file_path: path_str,
+                                code,
+                                language: lang.to_string(),
+                            },
+                        );
+                    }
+                }
+                let (result, gaps) = execute_scan(&resident_files, store.as_ref(), &intel_cfg);
+                last_gaps = gaps;
+                let _ = writeln!(out_lock, "{}", serde_json::json!({ "id": id, "result": result }));
+                let _ = out_lock.flush();
+            }
+            "did_save" => {
+                let paths: Vec<String> = req
+                    .get("params")
+                    .and_then(|p| p.get("files"))
+                    .and_then(|f| f.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(ToString::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                for p_str in &paths {
+                    let p = PathBuf::from(p_str);
+                    // Normalize key if it already exists with different slashes or canonical path
+                    let matched_key = resident_files
+                        .keys()
+                        .find(|k| {
+                            Path::new(k.as_str()) == p.as_path()
+                                || k.replace('\\', "/") == p_str.replace('\\', "/")
+                        })
+                        .cloned();
+                    let key = matched_key.unwrap_or_else(|| p_str.clone());
+
+                    if p.exists() {
+                        let ext = p
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if let Ok(code) = fs::read_to_string(&p) {
+                            let lang = detect_language(&code, &ext);
+                            resident_files.insert(
+                                key.clone(),
+                                tf_intel::IntelSourceFile {
+                                    file_path: key,
+                                    code,
+                                    language: lang.to_string(),
+                                },
+                            );
+                        }
+                    } else {
+                        resident_files.remove(&key);
+                    }
+                }
+                let (result, gaps) = execute_scan(&resident_files, store.as_ref(), &intel_cfg);
+                last_gaps = gaps;
+                let _ = writeln!(out_lock, "{}", serde_json::json!({ "id": id, "result": result }));
+                let _ = out_lock.flush();
+            }
+            "gaps" => {
+                let ranked = last_gaps.ranked();
+                let report = last_gaps.format_report(50);
+                let _ = writeln!(
+                    out_lock,
+                    "{}",
+                    serde_json::json!({
+                        "id": id,
+                        "result": {
+                            "gaps": ranked,
+                            "report": report,
+                        }
+                    })
+                );
+                let _ = out_lock.flush();
+            }
+            "shutdown" => {
+                drop(store);
+                let _ = writeln!(
+                    out_lock,
+                    "{}",
+                    serde_json::json!({ "id": id, "result": { "status": "ok" } })
+                );
+                let _ = out_lock.flush();
+                return;
+            }
+            _ => {
+                let _ = writeln!(
+                    out_lock,
+                    "{}",
+                    serde_json::json!({ "id": id, "error": { "code": -32601, "message": format!("Method not found: {method}") } })
+                );
+                let _ = out_lock.flush();
+            }
+        }
+    }
+}
+
+fn run_cache_compact_mode(args: &[String]) {
+    let mut cache_dir = PathBuf::from(".taintflow").join("cache.redb");
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--cache-dir" {
+            if let Some(d) = args.get(i + 1) {
+                cache_dir = PathBuf::from(d);
+                i += 1;
+            }
+        } else if let Some(val) = args[i].strip_prefix("--cache-dir=") {
+            cache_dir = PathBuf::from(val);
+        }
+        i += 1;
+    }
+    match tf_intel::compact_cache(&cache_dir) {
+        Ok((before, after, compacted)) => {
+            println!(
+                "Cache compact ({:?}): compacted={} before={} bytes after={} bytes",
+                cache_dir, compacted, before, after
+            );
+        }
+        Err(e) => {
+            eprintln!("Cache compact error ({:?}): {}", cache_dir, e);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_gaps_mode(args: &[String]) {
+    let target = PathBuf::from(&args[0]);
+    let mut cfg = tf_intel::IntelConfig {
+        mode: tf_intel::IntelMode::Shadow,
+        no_cache: true,
+        ..tf_intel::IntelConfig::default()
+    };
+    let mut scan_tests = false;
+    let mut limit: usize = 50;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--scan-tests" => scan_tests = true,
+            "--no-cache" => cfg.no_cache = true,
+            "--cache-dir" => {
+                if let Some(d) = args.get(i + 1) {
+                    cfg.cache_dir = Some(PathBuf::from(d));
+                    cfg.no_cache = false;
+                    i += 1;
+                }
+            }
+            "--limit" => {
+                if let Some(l) = args.get(i + 1) {
+                    if let Ok(v) = l.parse::<usize>() {
+                        limit = v;
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let base = if target.is_dir() {
+        target.clone()
+    } else {
+        target
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    let ignore_dirs = check_taintignore(&base);
+    let files = collect_files(&target, &ignore_dirs, scan_tests);
+    let mut intel_files = Vec::new();
+    for file in &files {
+        let ext = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
+        if let Ok(code) = fs::read_to_string(file) {
+            let lang = detect_language(&code, &ext);
+            intel_files.push(tf_intel::IntelSourceFile {
+                file_path: file.to_string_lossy().to_string(),
+                code,
+                language: lang.to_string(),
+            });
+        }
+    }
+    let res = tf_intel::run_intelligence_pass(&intel_files, &[], None, &cfg);
+    println!("{}", res.gap_ledger.format_report(limit));
 }
 
 // ─── Legacy extract mode ───────────────────────────────────────────────────────
@@ -1271,10 +1940,27 @@ fn run_extract_mode() {
                 }
             });
 
+            // Inferred summaries for code snippet
+            let mut summary_reg = taint::summary::ProjectSummaryRegistry::new();
+            summary_reg.index_node(
+                "sample.code",
+                &normalized,
+                lang,
+                registry.as_ref().map(|r| r.as_ref()),
+            );
+            let summary_registry = if summary_reg.is_empty() {
+                None
+            } else {
+                Some(std::sync::Arc::new(summary_reg))
+            };
+
             let mut taint_engine = TaintEngine::new(10, 5, 200);
             taint_engine.language = Some(lang.to_string());
             if let Some(ref reg) = registry {
                 taint_engine.model_registry = Some(reg.clone());
+            }
+            if let Some(ref sreg) = summary_registry {
+                taint_engine.summary_registry = Some(sreg.clone());
             }
             taint_engine.build_cha_from_code(&code);
             taint_engine.propagate_node(&normalized);
@@ -1283,6 +1969,9 @@ fn run_extract_mode() {
             rule_engine.language = Some(lang.to_string());
             if let Some(ref reg) = registry {
                 rule_engine.model_registry = Some(reg.clone());
+            }
+            if let Some(ref sreg) = summary_registry {
+                rule_engine.summary_registry = Some(sreg.clone());
             }
             evaluate_rules_recursive(&mut rule_engine, "sample.code", &normalized, &taint_engine);
             let findings = rule_engine.get_findings();

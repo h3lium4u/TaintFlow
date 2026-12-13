@@ -1,0 +1,19 @@
+[package]
+name = "tf-memory"
+version = "0.1.0"
+edition = "2021"
+authors = ["Mohamed Faizaan"]
+license = "MIT"
+description = "Persistent content-addressed Merkle summary store (redb + postcard + BLAKE3) and early-cutoff incremental driver for TaintFlow."
+
+[dependencies]
+tf-arena = { path = "../tf-arena" }
+tf-summary = { path = "../tf-summary" }
+redb = "2"
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+normalizer = { path = "../normalizer" }
+parser = { path = "../parser" }

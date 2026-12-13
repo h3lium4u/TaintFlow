@@ -1310,6 +1310,85 @@ impl GlobalSymbolTable {
         self.parent_to_children = resolved_subclasses;
         self.interface_to_implementors = resolved_implementors;
     }
+
+    /// Read-only deterministic query: returns sorted FQN/names of all known direct and transitive
+    /// subtypes of `type_name_or_fqn` (safe for BLAKE3 hashing despite internal `HashMap`s).
+    pub fn sorted_subtypes_of(&self, type_name_or_fqn: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut visited = std::collections::BTreeSet::new();
+        let mut queue = Vec::new();
+
+        for (tid, info) in &self.program_index.types {
+            if info.fqn == type_name_or_fqn || info.name == type_name_or_fqn {
+                queue.push(*tid);
+            }
+        }
+        if let Some(impls) = self.interface_to_implementors.get(type_name_or_fqn) {
+            for &tid in impls {
+                queue.push(tid);
+            }
+        }
+
+        while let Some(tid) = queue.pop() {
+            if let Some(children) = self.parent_to_children.get(&tid) {
+                for &cid in children {
+                    if visited.insert(cid.0) {
+                        if let Some(cinfo) = self.program_index.types.get(&cid) {
+                            out.push(cinfo.fqn.clone());
+                        }
+                        queue.push(cid);
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Read-only deterministic query: returns sorted FQNs of known implementors / DI beans for an interface.
+    pub fn sorted_di_implementors(&self, interface_name_or_fqn: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(tids) = self.interface_to_implementors.get(interface_name_or_fqn) {
+            for tid in tids {
+                if let Some(info) = self.program_index.types.get(tid) {
+                    out.push(info.fqn.clone());
+                }
+            }
+        }
+        for (iface_key, tids) in &self.interface_to_implementors {
+            if iface_key.rsplit('.').next() == Some(interface_name_or_fqn) {
+                for tid in tids {
+                    if let Some(info) = self.program_index.types.get(tid) {
+                        out.push(info.fqn.clone());
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Read-only deterministic query: returns sorted `(alias, fqn)` import bindings for `file_path`.
+    pub fn sorted_import_targets(&self, file_path: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if let Some(&mid) = self.module_index.file_path_to_id.get(file_path) {
+            if let Some(map) = self.import_index.imports_by_module.get(&mid) {
+                for (alias, fqn) in map {
+                    out.push((alias.clone(), fqn.clone()));
+                }
+            }
+            if let Some(wildcards) = self.import_index.wildcards_by_module.get(&mid) {
+                for w in wildcards {
+                    out.push(("*".to_string(), w.clone()));
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
 }
 
 fn find_identifier(node: &AstNode) -> Option<String> {

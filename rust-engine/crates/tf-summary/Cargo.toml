@@ -1,0 +1,18 @@
+[package]
+name = "tf-summary"
+version = "0.1.0"
+edition = "2021"
+authors = ["Mohamed Faizaan"]
+license = "MIT"
+description = "Canonical IDE bitmask summaries, trust lattice, alpha-normalized IR hashing, and iterative Tarjan SCC fixpoint solver for TaintFlow."
+
+[dependencies]
+tf-arena = { path = "../tf-arena" }
+parser = { path = "../parser" }
+normalizer = { path = "../normalizer" }
+taint = { path = "../taint" }
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+parser = { path = "../parser" }
+proptest = "1"

@@ -1,0 +1,11 @@
+[package]
+name = "tf-gaps"
+version = "0.1.0"
+edition = "2021"
+authors = ["Mohamed Faizaan"]
+license = "MIT"
+description = "Knowledge-Gap Ledger and opacity coverage telemetry for TaintFlow."
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+tf-summary = { path = "../tf-summary" }

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo/logo.png" width="150" alt="TaintFlow Logo"/>
+  <img src="https://github.com/h3lium4u/TaintFlow/raw/HEAD/assets/logo/logo.png" width="150" alt="TaintFlow Logo"/>
 </p>
 
 <h1 align="center">TaintFlow SAST</h1>
@@ -29,9 +29,12 @@ By combining a lightning-fast Rust-compiled taint propagation engine with advanc
 ## Key Features
 
 - **⚡ Zero Configuration:** Work immediately after installation. No compiler setups, external Python/Rust runtimes, or execution scripts required.
-- **🔍 Real-Time Live Diagnostics:** Automatically scans files in the background on open, edit, and switch. Results appear instantly in the Problems panel.
+- **🧠 Persistent Incremental Semantic Intelligence (`v1.2.0`):** Combines interprocedural summary inference, receiver-field & aliased cross-argument Tier-1 slicing, guard bypass witnesses, and a local `redb` summary cache (`.taintflow/cache.redb`) — all **enabled by default** (`taintflow.intel.mode = "on"`, `mutationMode = "aliased"`).
+- **🚀 Resident Background Daemon:** Keeps `taintflow-cli daemon` warm in the background for sub-50ms incremental updates on save, with automatic CLI fallback.
+- **🔎 Knowledge-Gap Transparency:** Run `TaintFlow: Show Knowledge Gaps` (`taintflow.showKnowledgeGaps`) to inspect ranked unresolved API calls and AST constructs in a dedicated output channel.
+- **🔍 Real-Time Live Diagnostics:** Automatically scans files in the background on open, edit, save, and switch. Results appear instantly in the Problems panel with `[Intel · ...]` provenance badges and multi-hop trace details.
 - **🎨 Rich Inline UX:** Highlights vulnerable statement flows, displays severity-colored virtual text decorations, and shows CodeLenses for High/Critical issues.
-- **🛡 TaintFlow Explorer:** A dedicated sidebar tree view showing active vulnerabilities grouped by severity, with click-to-jump step-by-step trace navigation from source to sink.
+- **🛡 TaintFlow Explorer & Dashboard:** A dedicated sidebar tree view, Workspace Security Dashboard, and standardized SARIF 2.1 export (`TaintFlow SAST: Export SARIF Report`).
 - **⚡ Performance-Optimized:** Asynchronous analysis debounced to 600ms. Stale scan processes are automatically cancelled on typing to keep the UI perfectly fluid.
 - **🔒 100% Local & Private:** Code never leaves your machine. The analysis runs completely locally inside sandboxed executables.
 
@@ -67,25 +70,19 @@ TaintFlow SAST detects high-precision control-flow and data-flow violations incl
 ```
                        ┌───────────────────────────────────────┐
                        │           VS Code Extension           │
-                       │          (Typescript Client)          │
+                       │          (TypeScript Client)          │
                        └──────────────────┬────────────────────┘
-                                          │  1. Triggers Scan (Debounced)
+                                          │  1. Scan / did_save / gaps
                                           ▼
                        ┌───────────────────────────────────────┐
-                       │          OS Temp Directory            │
-                       │       (Temporary Live Code)           │
+                       │    TaintFlow Persistent Daemon / CLI  │
+                       │  (Classic + tf-intel + .redb Cache)   │
                        └──────────────────┬────────────────────┘
-                                          │  2. Calls Bunled Binary
+                                          │  2. Union Findings + Witnesses
                                           ▼
                        ┌───────────────────────────────────────┐
-                       │           TaintFlow Engine            │
-                       │           (Rust CLI Binary)           │
-                       └──────────────────┬────────────────────┘
-                                          │  3. Formats Output (JSON)
-                                          ▼
-                       ┌───────────────────────────────────────┐
-                       │            Problems Panel             │
-                       │        & TaintFlow Tree View          │
+                       │     Problems Panel, Inline UX,        │
+                       │  TaintFlow Explorer & Knowledge Gaps  │
                        └───────────────────────────────────────┘
 ```
 
@@ -93,10 +90,18 @@ TaintFlow SAST detects high-precision control-flow and data-flow violations incl
 
 ## Quick Start
 
-1. **Install:** Install TaintFlow SAST from the VS Code Marketplace.
+1. **Install:** Install TaintFlow SAST from Open VSX or the VS Code Marketplace.
 2. **Open:** Open any Java or Python project.
-3. **Type:** Begin writing or paste vulnerable code (e.g. standard SQL injection or command injection patterns).
-4. **Inspect:** Inline decorations appear next to findings. Click **View Taint Trace** in the CodeLens or click items in the **TaintFlow Explorer** sidebar to see step-by-step data flows.
+3. **Type & Save:** Begin writing or editing code. All engines (Classic + Semantic Intelligence + Persistent Daemon + Tier-1 Aliased Slicing) are **enabled by default**.
+4. **Inspect:** Inline decorations appear next to findings. Click **View Taint Trace** in the CodeLens, explore findings in the **TaintFlow Explorer** sidebar, or run **`TaintFlow: Show Knowledge Gaps`** to inspect unresolved calls.
+
+### Default Intelligence Settings (`v1.2.0`)
+
+| Setting | Default | Description |
+| :--- | :--- | :--- |
+| `taintflow.intel.mode` | `"on"` | Union-merges summary-backed multi-hop findings & bypass witnesses (`"on"`, `"shadow"`, `"off"`). |
+| `taintflow.intel.mutationMode` | `"aliased"` | Tracks both `this`/`self` receiver mutations and cross-argument Tier-1 slicing (`"aliased"`, `"receiver"`). |
+| `taintflow.intel.usePersistentDaemon` | `true` | Keeps `taintflow-cli daemon` warm in the background for sub-50ms `did_save` incremental updates. |
 
 ---
 
@@ -153,22 +158,19 @@ Here is how findings are structured in JSON when run via the bundled CLI:
 
 ## Support TaintFlow+
 
-If TaintFlow+ helps you find security issues in your code, consider leaving a review on Open VSX — it helps other developers discover the extension and motivates continued development.
+If TaintFlow+ helps you find security issues in your code, please consider leaving a review on Open VSX — your feedback genuinely matters to us and helps other developers discover the extension.
 
-👉 **[Leave a review on Open VSX](https://open-vsx.org/extension/F1ZZ4N/taintflow-sast)**
+**[Leave a review on Open VSX](https://open-vsx.org/extension/F1ZZ4N/taintflow-sast)**
 
-You can also open the review page at any time from within VS Code:
+You can also open the review page at any time from VS Code:
 
 1. Open the **Command Palette** (`Ctrl+Shift+P` / `Cmd+Shift+P`)
 2. Run **`TaintFlow+: Rate Extension`**
 
-> **Privacy note:** TaintFlow+ never sends telemetry or tracks your usage externally.
-> Review prompts are evaluated entirely from local state stored in your VS Code profile.
-> You can disable them permanently via:
-> **Settings → `taintflow.enableReviewPrompt` → `false`**
+> **Privacy:** TaintFlow+ never sends telemetry or tracks your usage. Review prompts are evaluated entirely from local state stored in your VS Code profile. Disable permanently via **Settings → `taintflow.enableReviewPrompt` → `false`**.
 
 ---
 
 ## License
 
-This extension is licensed under the [MIT License](LICENSE.txt).
+This extension is licensed under the [MIT License](https://github.com/h3lium4u/TaintFlow/blob/HEAD/LICENSE.txt).

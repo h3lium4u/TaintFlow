@@ -1,47 +1,56 @@
 import * as vscode from 'vscode';
 
 // ─────────────────────────────────────────────────────────────
-// Constants
+// ReviewManager — 3-Stage Calm Review Request System
+// for TaintFlow+
+//
+// Stage 1  →  30 seconds after first install
+// Stage 2  →  5 minutes after next VS Code startup (if Stage 1 deferred)
+// Stage 3  →  On any startup, 7+ days after first install (if Stage 2 deferred)
+//
+// Each stage has a progressively warmer message.
+// Never interrupts scans. No telemetry. 100% offline.
+// All state persisted locally via VS Code globalState.
 // ─────────────────────────────────────────────────────────────
 
-const REVIEW_STATE_KEY   = 'taintflow.reviewState';
-const OPEN_VSX_URL       = 'https://open-vsx.org/extension/F1ZZ4N/taintflow-sast';
+const REVIEW_STATE_KEY  = 'taintflow.reviewState';
+const OPEN_VSX_URL      = 'https://open-vsx.org/extension/F1ZZ4N/taintflow-sast';
 
-const SCANS_THRESHOLD_A  = 5;   // Condition A: ≥ 5 scans (any duration)
-const SCANS_THRESHOLD_B  = 2;   // Condition B: ≥ 2 scans + 7 days
-const DAYS_THRESHOLD_B   = 7;   // Condition B: used for ≥ 7 days
+// Delay constants
+const STAGE_1_DELAY_MS  = 30  * 1000;          // 30 seconds  — first install
+const STAGE_2_DELAY_MS  = 5   * 60 * 1000;     // 5 minutes   — next startup
+const STAGE_3_DAYS      = 7;                   // 7 days      — loyal user
 
-// ─────────────────────────────────────────────────────────────
-// Types
-// ─────────────────────────────────────────────────────────────
+// ── Stage messages ─────────────────────────────────────────────
+const MESSAGES: Record<number, string> = {
+    1: "👋 Welcome to TaintFlow+! We'd love to hear your first impressions — your review means a lot to us and helps other developers discover the extension.",
+    2: '🔒 TaintFlow+ is working hard to keep your code secure. A quick review from you would mean the world to our small team.',
+    3: "❤️ You've been using TaintFlow+ for a while now. Your honest feedback helps us grow and helps others find us. It only takes a moment.",
+};
 
 interface ReviewState {
-    scanCount:     number;
-    firstUseDate:  number;   // Unix timestamp (ms)
-    reviewAsked:   boolean;
-    dontAskAgain:  boolean;
+    firstInstallDate: number;
+    promptStage:      number;   // which stage to show next (1..3)
+    reviewAsked:      boolean;  // user clicked Leave Review
+    dontAskAgain:     boolean;  // user clicked Don't Ask Again
 }
 
-// ─────────────────────────────────────────────────────────────
-// ReviewManager
-// ─────────────────────────────────────────────────────────────
-
 export class ReviewManager {
-
     private readonly context: vscode.ExtensionContext;
+    private _timer: NodeJS.Timeout | null = null;
 
     constructor(context: vscode.ExtensionContext) {
         this.context = context;
     }
 
-    // ── State helpers ─────────────────────────────────────────
+    // ── State helpers ──────────────────────────────────────────
 
     private getState(): ReviewState {
         return this.context.globalState.get<ReviewState>(REVIEW_STATE_KEY, {
-            scanCount:    0,
-            firstUseDate: Date.now(),
-            reviewAsked:  false,
-            dontAskAgain: false,
+            firstInstallDate: Date.now(),
+            promptStage:      1,
+            reviewAsked:      false,
+            dontAskAgain:     false,
         });
     }
 
@@ -49,91 +58,120 @@ export class ReviewManager {
         await this.context.globalState.update(REVIEW_STATE_KEY, state);
     }
 
-    // ── Public API ────────────────────────────────────────────
+    // ── Public API ─────────────────────────────────────────────
 
     /**
-     * Called after every successful scan completion.
-     * Increments the scan counter and evaluates eligibility.
+     * Called once on extension activation.
+     * Schedules the appropriate stage timer based on current state.
      */
-    public async recordScanAndCheck(): Promise<void> {
+    public scheduleStartupCheck(): void {
         const state = this.getState();
 
-        // Persist first-use timestamp only once
-        if (state.scanCount === 0) {
-            state.firstUseDate = Date.now();
+        // Ensure first install date is recorded
+        if (!state.firstInstallDate) {
+            state.firstInstallDate = Date.now();
+            void this.setState(state);
         }
 
-        state.scanCount += 1;
-        await this.setState(state);
-
-        await this.checkReviewEligibility();
-    }
-
-    /**
-     * Evaluates whether the review prompt should be shown.
-     * Called automatically by recordScanAndCheck() and can
-     * also be called manually via the command palette command.
-     */
-    public async checkReviewEligibility(): Promise<void> {
-        // Guard: user opted out or already responded
-        const state = this.getState();
+        // Guard: already responded
         if (state.reviewAsked || state.dontAskAgain) {
             return;
         }
 
-        // Guard: setting disabled
+        // Guard: user disabled the setting
         const config = vscode.workspace.getConfiguration('taintflow');
         if (!config.get<boolean>('enableReviewPrompt', true)) {
             return;
         }
 
-        // Condition A: ≥ 5 successful scans
-        const conditionA = state.scanCount >= SCANS_THRESHOLD_A;
+        const daysSinceInstall =
+            (Date.now() - state.firstInstallDate) / (1000 * 60 * 60 * 24);
 
-        // Condition B: ≥ 2 scans AND used for ≥ 7 days
-        const daysSinceFirst = (Date.now() - state.firstUseDate) / (1000 * 60 * 60 * 24);
-        const conditionB     = state.scanCount >= SCANS_THRESHOLD_B
-                            && daysSinceFirst   >= DAYS_THRESHOLD_B;
+        let delayMs: number;
 
-        if (conditionA || conditionB) {
-            await this.showReviewPrompt();
+        if (state.promptStage === 1) {
+            // First ever activation — wait 30 seconds
+            delayMs = STAGE_1_DELAY_MS;
+        } else if (state.promptStage === 2) {
+            // User deferred Stage 1 — wait 5 minutes this startup
+            delayMs = STAGE_2_DELAY_MS;
+        } else {
+            // Stage 3 — only fire if 7+ days have passed
+            if (daysSinceInstall < STAGE_3_DAYS) {
+                return; // not yet eligible, skip this startup
+            }
+            delayMs = 0; // show promptly (after activation settles)
         }
+
+        this._timer = setTimeout(async () => {
+            await this._firePrompt();
+        }, delayMs);
     }
 
     /**
      * Directly opens the Open VSX review page.
-     * Bound to the taintflow.rateExtension command.
+     * Available at any time via the Command Palette.
      */
     public async openReviewPage(): Promise<void> {
         await vscode.env.openExternal(vscode.Uri.parse(OPEN_VSX_URL));
     }
 
-    // ── Internal ──────────────────────────────────────────────
+    /**
+     * Clears the pending timer on extension deactivation.
+     */
+    public dispose(): void {
+        if (this._timer !== null) {
+            clearTimeout(this._timer);
+            this._timer = null;
+        }
+    }
 
-    private async showReviewPrompt(): Promise<void> {
-        const LEAVE_REVIEW    = '⭐ Leave Review';
-        const LATER           = 'Later';
-        const DONT_ASK_AGAIN  = "Don't Ask Again";
+    // ── Internal ───────────────────────────────────────────────
+
+    private async _firePrompt(): Promise<void> {
+        const state = this.getState();
+
+        // Re-check guards (settings may have changed while timer was pending)
+        if (state.reviewAsked || state.dontAskAgain) {
+            return;
+        }
+        const config = vscode.workspace.getConfiguration('taintflow');
+        if (!config.get<boolean>('enableReviewPrompt', true)) {
+            return;
+        }
+
+        const message = MESSAGES[state.promptStage] || MESSAGES[3];
+        await this._showPrompt(message, state);
+    }
+
+    private async _showPrompt(message: string, state: ReviewState): Promise<void> {
+        const LEAVE_REVIEW   = '⭐ Leave Review';
+        const LATER          = 'Later';
+        const DONT_ASK_AGAIN = "Don't Ask Again";
 
         const selection = await vscode.window.showInformationMessage(
-            'Enjoying TaintFlow+? Your feedback helps improve the project and helps other developers discover it.',
+            message,
             LEAVE_REVIEW,
             LATER,
             DONT_ASK_AGAIN
         );
 
-        const state = this.getState();
-
         if (selection === LEAVE_REVIEW) {
+            // Mark as reviewed — never show again
             state.reviewAsked = true;
             await this.setState(state);
             await this.openReviewPage();
-
         } else if (selection === DONT_ASK_AGAIN) {
+            // Permanent opt-out
             state.dontAskAgain = true;
             await this.setState(state);
-
+        } else {
+            // "Later" or dismissed — advance to next stage for next startup
+            if (state.promptStage < 3) {
+                state.promptStage += 1;
+            }
+            // Stage 3 stays at 3 — repeats each startup until 7 days pass
+            await this.setState(state);
         }
-        // LATER or dismissed: no state change — will be asked again
     }
 }

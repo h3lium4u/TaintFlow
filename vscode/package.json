@@ -1,40 +1,102 @@
 {
-  "name": "taintflow",
-  "displayName": "TaintFlow Security Scanner",
-  "description": "AI-powered static security analysis for Python and Java. Detects CWE-89, CWE-78, CWE-22, CWE-918, CWE-502, CWE-798, CWE-327 and more using the TaintFlow taint-analysis engine.",
-  "version": "1.1.3",
-  "publisher": "taintflow",
+  "name": "taintflow-sast",
+  "displayName": "TaintFlow SAST",
+  "description": "Fast, Offline Static Application Security Testing (SAST) powered by Context-Sensitive Taint Analysis.",
+  "version": "1.2.0",
+  "publisher": "F1ZZ4N",
   "engines": {
     "vscode": "^1.85.0"
   },
-  "categories": ["Linters", "Other"],
-  "keywords": ["security", "static analysis", "taint analysis", "CWE", "vulnerability", "SAST"],
+  "categories": [
+    "Linters",
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "sast",
+    "security",
+    "static-analysis",
+    "taint-analysis",
+    "rust",
+    "java",
+    "python",
+    "owasp",
+    "sarif",
+    "devsecops",
+    "offline"
+  ],
   "icon": "assets/icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/h3lium4u/TaintFlow.git"
+  },
+  "homepage": "https://github.com/h3lium4u/TaintFlow",
+  "bugs": {
+    "url": "https://github.com/h3lium4u/TaintFlow/issues"
+  },
+  "license": "MIT",
   "activationEvents": [
     "onLanguage:python",
     "onLanguage:java",
     "onCommand:taintflow.scanFile",
     "onCommand:taintflow.scanWorkspace",
-    "onCommand:taintflow.clearDiagnostics",
+    "onCommand:taintflow.openReport",
+    "onCommand:taintflow.showKnowledgeGaps",
     "onCommand:taintflow.rateExtension"
   ],
   "main": "./client/out/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "taintflow-explorer-container",
+          "title": "TaintFlow",
+          "icon": "assets/activity-bar-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "taintflow-explorer-container": [
+        {
+          "id": "taintflowExplorer",
+          "name": "TaintFlow SAST Explorer"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "taintflow.scanFile",
-        "title": "TaintFlow: Scan Current File",
+        "title": "TaintFlow SAST: Scan Current File",
         "icon": "$(shield)"
       },
       {
         "command": "taintflow.scanWorkspace",
-        "title": "TaintFlow: Scan Workspace",
+        "title": "TaintFlow SAST: Scan Workspace",
         "icon": "$(search-view-icon)"
       },
       {
-        "command": "taintflow.clearDiagnostics",
-        "title": "TaintFlow: Clear All Findings",
-        "icon": "$(clear-all)"
+        "command": "taintflow.openReport",
+        "title": "TaintFlow SAST: Open Report",
+        "icon": "$(output)"
+      },
+      {
+        "command": "taintflow.exportSarif",
+        "title": "TaintFlow SAST: Export SARIF Report",
+        "icon": "$(export)"
+      },
+      {
+        "command": "taintflow.openDashboard",
+        "title": "TaintFlow SAST: Open Dashboard",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "taintflow.showKnowledgeGaps",
+        "title": "TaintFlow: Show Knowledge Gaps",
+        "icon": "$(info)"
       },
       {
         "command": "taintflow.rateExtension",
@@ -58,32 +120,85 @@
       ]
     },
     "configuration": {
-      "title": "TaintFlow",
+      "title": "TaintFlow SAST",
       "properties": {
-        "taintflow.pythonPath": {
+        "taintflow.severityThreshold": {
           "type": "string",
-          "default": "python",
-          "description": "Path to the Python interpreter used to run taintflow.py"
+          "enum": [
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "CRITICAL"
+          ],
+          "default": "LOW",
+          "description": "Minimum severity level of findings to display in diagnostics and reports."
         },
-        "taintflow.taintflowScriptPath": {
+        "taintflow.ignoredRules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "List of rule IDs (e.g., 'CWE-89', 'CWE-79') to ignore during analysis."
+        },
+        "taintflow.ignoredFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "List of glob patterns for files or directories to ignore during analysis."
+        },
+        "taintflow.autoScan": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable automatic background scanning of Python and Java files on edit, open, and editor switch."
+        },
+        "taintflow.debounceDelay": {
+          "type": "integer",
+          "default": 600,
+          "minimum": 200,
+          "maximum": 5000,
+          "description": "Time (in milliseconds) to wait after typing stops before executing a background scan."
+        },
+        "taintflow.cliPath": {
           "type": "string",
           "default": "",
-          "description": "Absolute path to taintflow.py script. Leave empty to auto-detect."
-        },
-        "taintflow.autoScanOnSave": {
-          "type": "boolean",
-          "default": false,
-          "description": "Automatically scan files on save."
+          "description": "Absolute path to a custom taintflow-cli executable. Leave empty to use the bundled binary."
         },
         "taintflow.showInformationMessages": {
           "type": "boolean",
           "default": true,
-          "description": "Show information messages after scanning."
+          "description": "Show information notifications after completing a manual workspace scan."
         },
         "taintflow.enableReviewPrompt": {
           "type": "boolean",
           "default": true,
-          "description": "Allow TaintFlow+ to occasionally ask for a review on Open VSX after successful scans. Set to false to disable all review prompts."
+          "description": "Allow TaintFlow+ to occasionally ask for a review on Open VSX. Set to false to permanently disable all review prompts."
+        },
+        "taintflow.intel.mode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "shadow",
+            "on"
+          ],
+          "default": "on",
+          "description": "Persistent Incremental Semantic Intelligence mode ('on' merges summary-backed findings and bypass witnesses; 'shadow' runs telemetry diff; 'off' uses classic engine unchanged)."
+        },
+        "taintflow.intel.mutationMode": {
+          "type": "string",
+          "enum": [
+            "receiver",
+            "aliased"
+          ],
+          "default": "aliased",
+          "description": "Mutation discipline for summary summarization: 'aliased' (default) enables both receiver-field and cross-argument Tier 1 slicing; 'receiver' tracks this/self fields only."
+        },
+        "taintflow.intel.usePersistentDaemon": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep taintflow-cli daemon resident in the background when taintflow.intel.mode != 'off' for sub-second incremental did_save updates (falls back to CLI spawn on exit)."
         }
       }
     }

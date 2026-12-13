@@ -6,7 +6,7 @@
 
 ### Context-Sensitive Static Application Security Testing (SAST) Engine
 
-**Version: v1.1.2**
+**Version: v1.2.0**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366f1.svg?style=for-the-badge)](LICENSE)
 [![Rust](https://img.shields.io/badge/Engine-Rust-f97316.svg?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
@@ -29,6 +29,7 @@
 TaintFlow is a production-grade security scanner that combines:
 
 - **Rust taint analysis engine** — tree-sitter parsing, CFG construction, interprocedural taint propagation
+- **Persistent Incremental Semantic Intelligence (`tf-intel`)** — summary-backed multi-hop analysis, receiver-field & aliased cross-argument Tier-1 slicing, guard bypass witnesses, ranked knowledge-gap reporting (`tf-gaps`), and local `.taintflow/cache.redb` caching
 - **Security-semantic delta features** — 12 directional features measuring how patches change the attack surface
 - **LightGBM classifier** — trained on 9,130 before/after patch pairs, validated on external CVE holdouts
 - **ONNX export** — runtime-agnostic model deployment
@@ -262,23 +263,47 @@ Recommendation: Remove hardcoded credentials. Load secrets securely from environ
 
 ---
 
+## 🧠 Persistent Incremental Semantic Intelligence (`v1.2.0`)
+
+TaintFlow `v1.2.0` introduces an additive, deterministic, offline **Semantic Intelligence Layer** (`crates/tf-*`) that union-merges summary-backed multi-hop findings, receiver-field & cross-argument aliased Tier-1 slicing, and guard bypass witnesses alongside classic analysis:
+
+```bash
+# Scan with Semantic Intelligence & aliased Tier-1 slicing
+taintflow-cli scan src/ --format json --intel on --mutation-mode aliased
+
+# Inspect ranked unresolved APIs & unhandled AST constructs
+taintflow-cli gaps src/
+
+# Start persistent NDJSON daemon for sub-50ms incremental did_save updates
+taintflow-cli daemon --workspace src/ --intel on --mutation-mode aliased
+```
+
+See [docs/INTELLIGENCE_LAYER.md](docs/INTELLIGENCE_LAYER.md) for architecture, benchmarks, and cache management details.
+
+---
+
 ## 🧩 VS Code Extension
 
-The TaintFlow VS Code extension integrates the scanner directly into the editor.
+The TaintFlow VS Code extension (`v1.2.0`) integrates both Classic TaintFlow and the Semantic Intelligence daemon directly into the editor, with **all engines enabled by default**.
 
 **Features:**
-- 🔴 Red underlines for HIGH / CRITICAL findings
-- 🟡 Yellow underlines for MEDIUM findings
+- 🧠 **Semantic Intelligence ON by default** (`taintflow.intel.mode = "on"`, `mutationMode = "aliased"`, `usePersistentDaemon = true`)
+- 🔴 Inline severity decorations, CodeLens jump traces, and `[Intel · ...]` provenance badges
 - 🔗 Clickable CWE codes linking to MITRE definitions
-- 📋 Remediation guidance in the Problems panel
-- ⚡ Optional auto-scan on file save
+- 📋 Remediation guidance, TaintFlow Explorer, Workspace Dashboard, and SARIF 2.1 export
+- 🔎 Knowledge-Gap Ledger (`TaintFlow: Show Knowledge Gaps`) for unresolved calls and AST constructs
+- ⚡ Sub-50ms incremental `did_save` re-analysis via resident `taintflow-cli daemon`
 
 **Commands:**
 | Command | Description |
 | :--- | :--- |
-| `TaintFlow: Scan Current File` | Scan the open editor |
-| `TaintFlow: Scan Workspace` | Scan all .py / .java files |
-| `TaintFlow: Clear All Findings` | Remove all diagnostics |
+| `TaintFlow SAST: Scan Current File` | Scan the open editor |
+| `TaintFlow SAST: Scan Workspace` | Scan all `.py` / `.java` files |
+| `TaintFlow SAST: Open Report` | Open the generated HTML report |
+| `TaintFlow SAST: Export SARIF Report` | Export findings as SARIF 2.1 JSON |
+| `TaintFlow SAST: Open Dashboard` | Open the Workspace Security Dashboard |
+| `TaintFlow: Show Knowledge Gaps` | Inspect ranked unresolved symbols & AST gaps |
+| `TaintFlow+: Rate Extension` | Open the Open VSX review page |
 
 See [vscode/](vscode/) for the extension source.
 
@@ -349,7 +374,15 @@ taintflow/
 │   ├── crates/taint/         # Taint propagation engine
 │   ├── crates/rules/         # CWE rule engine
 │   ├── crates/features/      # Feature extraction
-│   └── crates/cli/           # taintflow-cli binary
+│   ├── crates/tf-arena/      # Compact IDs, k=2 access-path trie, BLAKE3
+│   ├── crates/tf-summary/    # IDE bitmask summaries, SCC fixpoint, ScopeG
+│   ├── crates/tf-memory/     # Persistent redb + postcard summary cache
+│   ├── crates/tf-gaps/       # Ranked Knowledge-Gap Ledger
+│   ├── crates/tf-intel/      # Union intel facade, Tier-1/2 slicing & daemon
+│   ├── crates/tf-oracle/     # Metamorphic, inlining & scale oracles
+│   └── crates/cli/           # taintflow-cli binary (scan, gaps, daemon)
+├── docs/
+│   └── INTELLIGENCE_LAYER.md # Semantic Intelligence Layer documentation
 ├── vscode/                   # VS Code extension
 │   └── client/src/           # extension.ts
 ├── scripts/                  # Dataset generation & training scripts

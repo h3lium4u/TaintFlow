@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- **Persistent Incremental Semantic Intelligence (`taintflow.intel.mode`):** Merges summary-backed findings and bypass witnesses (`on`, `shadow`, `off`), with configurable `taintflow.intel.mutationMode` (`receiver` or `aliased`).
+- **Persistent Background Daemon (`taintflow.intel.usePersistentDaemon`):** Keeps `taintflow-cli daemon` resident for sub-second incremental `did_save` updates with automatic CLI fallback.
+- **New Command:** `TaintFlow: Show Knowledge Gaps` (`taintflow.showKnowledgeGaps`) to inspect unresolved semantic gaps.
+- **Windows x64 Release:** Packaged for `win32-x64` with the updated `taintflow-cli.exe` binary.
+
 ## 1.1.3
 
 - **3-Stage Calm Review Request System:** Non-intrusive review prompts that never interrupt scan results.

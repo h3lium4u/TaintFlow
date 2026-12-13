@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
+  <!-- Outer Shield Boundary -->
+  <path d="M8 1L2 3.2v3.8c0 3.6 2.5 6.9 6 7.8 3.5-.9 6-4.2 6-7.8V3.2L8 1zm4.8 6c0 2.8-1.9 5.4-4.8 6.2-2.9-.8-4.8-3.4-4.8-6.2V4.1L8 2.6l4.8 1.5v2.9z"/>
+  <!-- Stylized Monogram "TF" -->
+  <path d="M4.5 4.5h7v1.2H4.5z"/>
+  <path d="M7.2 5.7h1.6v5.3H7.2z"/>
+  <path d="M8.8 7.0h2.2v1.1H8.8z"/>
+  <path d="M8.8 8.9h1.5v1.1H8.8z"/>
+</svg>

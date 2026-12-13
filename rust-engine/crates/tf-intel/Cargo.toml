@@ -1,0 +1,24 @@
+[package]
+name = "tf-intel"
+version = "0.1.0"
+edition = "2021"
+authors = ["Mohamed Faizaan"]
+license = "MIT"
+description = "Thin integration facade bridging TaintFlow IR/symbols/rules with tf-summary, tf-memory, and tf-gaps."
+
+[dependencies]
+tf-arena = { path = "../tf-arena" }
+tf-summary = { path = "../tf-summary" }
+tf-memory = { path = "../tf-memory" }
+tf-gaps = { path = "../tf-gaps" }
+parser = { path = "../parser" }
+normalizer = { path = "../normalizer" }
+ir = { path = "../ir" }
+symbols = { path = "../symbols" }
+taint = { path = "../taint" }
+rules = { path = "../rules" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3"
