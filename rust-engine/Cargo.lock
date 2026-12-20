@@ -878,13 +878,14 @@ dependencies = [
 
 [[package]]
 name = "taintflow-cli"
-version = "0.1.0"
+version = "1.3.0"
 dependencies = [
  "cfg",
  "features",
  "ir",
  "normalizer",
  "parser",
+ "postcard",
  "rayon",
  "rules",
  "semantic_rules",
@@ -892,7 +893,9 @@ dependencies = [
  "serde_json",
  "symbols",
  "taint",
+ "tf-arena",
  "tf-intel",
+ "tf-memory",
  "tf-summary",
  "v2-export-adapter",
  "v2-refiner-domain",
@@ -935,6 +938,9 @@ dependencies = [
  "ir",
  "normalizer",
  "parser",
+ "postcard",
+ "rayon",
+ "redb",
  "rules",
  "serde",
  "serde_json",
@@ -985,7 +991,10 @@ dependencies = [
  "normalizer",
  "parser",
  "proptest",
+ "regex",
  "serde",
+ "serde_json",
+ "serde_yaml",
  "taint",
  "tf-arena",
 ]

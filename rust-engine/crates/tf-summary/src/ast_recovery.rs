@@ -111,7 +111,27 @@ pub(crate) fn eval_ast_expr<'a, 'b>(
     let line = ast.span.start_line as u32;
     let mut out = FlowBundle::default();
 
-    if contains_source_expression(&ast.raw, Some(analyzer.ctx.file_path)) && !is_container_ast(ast)
+    let is_composite_or_call = matches!(ast.kind, NodeKind::CallExpression)
+        || matches!(
+            &ast.kind,
+            NodeKind::Unknown(t)
+                if matches!(
+                    t.as_str(),
+                    "method_invocation"
+                        | "call"
+                        | "object_creation_expression"
+                        | "binary_expression"
+                        | "binary_operator"
+                        | "concatenation"
+                        | "await"
+                        | "parenthesized_expression"
+                        | "cast_expression"
+                        | "expression_statement"
+                )
+        );
+    if contains_source_expression(&ast.raw, Some(analyzer.ctx.file_path))
+        && !is_container_ast(ast)
+        && (!is_composite_or_call || ast.children.is_empty())
     {
         out.insert(
             PortKind::Source {
@@ -124,7 +144,38 @@ pub(crate) fn eval_ast_expr<'a, 'b>(
     }
 
     match &ast.kind {
-        NodeKind::Literal => {}
+        NodeKind::Literal => {
+            // Python f-strings (`f"...{expr}..."`) may be parsed as `NodeKind::Literal` with
+            // interpolation children (or raw `{...}` expressions).
+            let r = ast.raw.trim_start();
+            let rl = r.to_ascii_lowercase();
+            if rl.starts_with("f\"")
+                || rl.starts_with("f'")
+                || rl.starts_with("rf\"")
+                || rl.starts_with("rf'")
+                || rl.starts_with("fr\"")
+                || rl.starts_with("fr'")
+            {
+                if !ast.children.is_empty() {
+                    for ch in &ast.children {
+                        out.merge_from(&eval_ast_expr(analyzer, ch));
+                    }
+                } else {
+                    let mut rest = r;
+                    while let Some(o) = rest.find('{') {
+                        let after = &rest[o + 1..];
+                        if let Some(c) = after.find('}') {
+                            for tok in get_word_tokens(&after[..c]) {
+                                out.merge_from(&analyzer.lookup_token_env_only(&tok));
+                            }
+                            rest = &after[c + 1..];
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         NodeKind::Identifier => {
             let sym = ast.raw.trim();
             out.merge_from(&analyzer.lookup_symbol_flow(sym, line));
@@ -207,6 +258,9 @@ pub(crate) fn eval_ast_expr<'a, 'b>(
                                 return out;
                             }
                         }
+                    }
+                    if analyzer.is_const_literal_map(base_name) {
+                        return out;
                     }
                     if let Some(kmap) = analyzer.map_key_envs.get(base_name) {
                         if !analyzer.map_unknown_keys.contains(base_name) {
@@ -455,9 +509,18 @@ pub(crate) fn eval_higher_order_ast<'a, 'b>(
             res
         }
         NodeKind::Unknown(tag) if tag == "method_reference" => {
-            let target = fn_ast.raw.trim().replace("::", ".");
+            let raw_ref = fn_ast.raw.trim();
+            let (recv_name, target) = if let Some((lhs, rhs)) = raw_ref.split_once("::") {
+                (Some(lhs.trim()), format!("{}.{}", lhs.trim(), rhs.trim()))
+            } else {
+                (None, raw_ref.replace("::", "."))
+            };
             let fake_args = [input_flow.clone()];
-            analyzer.invoke_callee_with_flows(&target, None, &fake_args, line, &fn_ast.raw)
+            // Supply `input_flow` both as arg[0] (static refs like `Cls::wrap`) and as
+            // receiver (unbound instance refs like `String::trim`), while keeping `recv_name`
+            // intact for constant-map lookups like `ALLOWLIST::get`.
+            let recv_pair = recv_name.map(|r| (r, input_flow.clone()));
+            analyzer.invoke_callee_with_flows(&target, recv_pair, &fake_args, line, &fn_ast.raw)
         }
         _ => eval_ast_expr(analyzer, fn_ast),
     }
@@ -553,16 +616,60 @@ fn eval_python_comprehension<'a, 'b>(
 
 /// Checks if a Java `AstNode` local declaration / assignment reveals a variable's concrete class type
 /// (e.g. `UserDto dto = new UserDto()` -> `("dto", "UserDto")`).
-pub(crate) fn extract_var_types_from_ast(ast: Option<&AstNode>) -> BTreeMap<String, String> {
+pub(crate) fn extract_var_types_from_ast(
+    ast: Option<&AstNode>,
+    model_packs: Option<&crate::model_pack::ModelPackStore>,
+) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     if let Some(root) = ast {
-        extract_var_types_rec(root, &mut out);
+        extract_var_types_rec(root, model_packs, &mut out);
     }
     out
 }
 
-fn extract_var_types_rec(node: &AstNode, out: &mut BTreeMap<String, String>) {
-    if matches!(&node.kind, NodeKind::Unknown(t) if t == "local_variable_declaration") {
+fn extract_var_types_rec(
+    node: &AstNode,
+    model_packs: Option<&crate::model_pack::ModelPackStore>,
+    out: &mut BTreeMap<String, String>,
+) {
+    // Python `with <factory>(...) as fh:` — bind `fh -> "filewriter"` using declarative
+    // YAML `safe_receivers.factories` so local/in-memory writes never trigger HTTP XSS (CWE-79).
+    if matches!(&node.kind, NodeKind::Unknown(t) if t == "as_pattern" || t == "with_item") {
+        let raw_low = node.raw.trim().to_ascii_lowercase();
+        let head = raw_low.split('(').next().unwrap_or("").trim();
+        let is_file_ctor = head.ends_with(".open")
+            || model_packs.is_some_and(|p| p.is_safe_receiver_factory("python", head))
+            || (model_packs.is_none()
+                && matches!(
+                    head,
+                    "open"
+                        | "io.open"
+                        | "codecs.open"
+                        | "tempfile.namedtemporaryfile"
+                        | "tempfile.temporaryfile"
+                        | "namedtemporaryfile"
+                        | "temporaryfile"
+                        | "io.stringio"
+                        | "io.bytesio"
+                        | "stringio"
+                        | "bytesio"
+                ));
+        if is_file_ctor {
+            if let Some((_, rhs)) = node.raw.rsplit_once(" as ") {
+                let target = rhs.trim().trim_end_matches(':').trim();
+                if !target.is_empty()
+                    && target.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    out.insert(target.to_string(), "filewriter".to_string());
+                }
+            }
+        }
+    }
+    if matches!(
+        &node.kind,
+        NodeKind::Unknown(t)
+            if t == "local_variable_declaration" || t == "resource" || t == "formal_parameter"
+    ) {
         let mut type_name: Option<String> = None;
         for ch in &node.children {
             match &ch.kind {
@@ -577,11 +684,24 @@ fn extract_var_types_rec(node: &AstNode, out: &mut BTreeMap<String, String>) {
                         type_name = Some(short.to_string());
                     }
                 }
-                NodeKind::Unknown(t) if t == "variable_declarator" => {
+                NodeKind::VariableDeclarator | NodeKind::Unknown(_)
+                    if matches!(&ch.kind, NodeKind::VariableDeclarator)
+                        || matches!(&ch.kind, NodeKind::Unknown(u) if u == "variable_declarator") =>
+                {
                     if let (Some(ty), Some(id_node)) = (&type_name, ch.children.first()) {
                         let var = id_node.raw.trim();
                         if !var.is_empty() {
                             out.insert(var.to_string(), ty.to_ascii_lowercase());
+                        }
+                    }
+                }
+                NodeKind::Identifier => {
+                    // Tree-sitter `resource` puts variable Identifier directly alongside type
+                    if let Some(ty) = &type_name {
+                        let var = ch.raw.trim();
+                        if !var.is_empty() {
+                            out.entry(var.to_string())
+                                .or_insert_with(|| ty.to_ascii_lowercase());
                         }
                     }
                 }
@@ -590,6 +710,84 @@ fn extract_var_types_rec(node: &AstNode, out: &mut BTreeMap<String, String>) {
         }
     }
     for ch in &node.children {
-        extract_var_types_rec(ch, out);
+        extract_var_types_rec(ch, model_packs, out);
+    }
+}
+
+/// Extracts identifiers of immutable/constant-literal maps or dicts from an AST
+/// (`Map.of(...)`, `ImmutableMap.of(...)`, or Python `{k: "lit" | ["lit"]}`).
+pub fn extract_const_literal_maps_from_ast(ast: &AstNode) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    collect_const_maps_rec(ast, &mut out);
+    out
+}
+
+fn is_const_literal_or_lit_list(node: &AstNode) -> bool {
+    match &node.kind {
+        NodeKind::Literal => true,
+        NodeKind::Unknown(t) if t == "list" || t == "tuple" || t == "array_initializer" => {
+            node.children.iter().all(is_const_literal_or_lit_list)
+        }
+        _ => false,
+    }
+}
+
+fn rhs_is_const_literal_map(rhs: &AstNode) -> bool {
+    let raw_trimmed = rhs.raw.trim();
+    if matches!(&rhs.kind, NodeKind::Unknown(t) if t == "dictionary") {
+        let mut saw_pair = false;
+        for ch in &rhs.children {
+            if matches!(&ch.kind, NodeKind::Unknown(t) if t == "pair") {
+                saw_pair = true;
+                if ch.children.len() < 2 || !is_const_literal_or_lit_list(&ch.children[1]) {
+                    return false;
+                }
+            }
+        }
+        return saw_pair;
+    }
+    if matches!(&rhs.kind, NodeKind::Unknown(t) if t == "method_invocation")
+        || matches!(rhs.kind, NodeKind::CallExpression)
+    {
+        let call_head = raw_trimmed.split('(').next().unwrap_or("").trim();
+        if call_head == "Map.of" || call_head == "ImmutableMap.of" {
+            let args = extract_call_arg_asts(rhs);
+            return !args.is_empty()
+                && args
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i % 2 == 1)
+                    .all(|(_, a)| matches!(a.kind, NodeKind::Literal));
+        }
+    }
+    false
+}
+
+fn collect_const_maps_rec(node: &AstNode, out: &mut std::collections::BTreeSet<String>) {
+    match &node.kind {
+        NodeKind::AssignmentExpression => {
+            if node.children.len() >= 2 {
+                let lhs_var = node.children[0].raw.trim();
+                let rhs = node.children.last().unwrap();
+                if !lhs_var.is_empty() && !lhs_var.contains('.') && rhs_is_const_literal_map(rhs) {
+                    out.insert(lhs_var.to_string());
+                }
+            }
+        }
+        NodeKind::VariableDeclarator | NodeKind::Unknown(_)
+            if (matches!(node.kind, NodeKind::VariableDeclarator)
+                || matches!(&node.kind, NodeKind::Unknown(t) if t == "variable_declarator"))
+                && node.children.len() >= 2 =>
+        {
+            let lhs_var = node.children[0].raw.trim();
+            let rhs = node.children.last().unwrap();
+            if !lhs_var.is_empty() && rhs_is_const_literal_map(rhs) {
+                out.insert(lhs_var.to_string());
+            }
+        }
+        _ => {}
+    }
+    for ch in &node.children {
+        collect_const_maps_rec(ch, out);
     }
 }

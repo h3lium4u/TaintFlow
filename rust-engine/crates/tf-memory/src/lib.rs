@@ -14,9 +14,9 @@ pub use merkle::{
     RecordedEnvQuery, SUMMARY_SCHEMA_VERSION,
 };
 pub use store::{
-    CachedFileMeta, CachedFnParseMeta, CachedGapEvent, CachedSinkVerdict, CachedSummaryRecord,
-    FnIndexEntry, InMemorySummaryStore, ProjectIndexSnapshot, RedbSummaryStore, StoreError,
-    StoreResult, SummaryStore,
+    checksum_seal_bytes, checksum_unseal_bytes, CachedFileMeta, CachedFnParseMeta, CachedGapEvent,
+    CachedSinkVerdict, CachedSummaryRecord, FnIndexEntry, InMemorySummaryStore,
+    ProjectIndexSnapshot, RedbSummaryStore, StoreError, StoreResult, SummaryStore,
 };
 
 #[cfg(test)]
@@ -429,5 +429,66 @@ def leaf(x):
         assert_eq!(r2.stats.cache_misses, 0);
         assert_eq!(r2.stats.cache_hit_rate(), 1.0);
         assert_eq!(r2.stats.write_tx_count, 0);
+    }
+
+    #[test]
+    fn classic_findings_reads_never_touch_summary_bundles_table() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("cache.redb");
+        let store = RedbSummaryStore::open_or_recover(&db_path).expect("open");
+
+        let k1 = [1u8; 32];
+        let k2 = [2u8; 32];
+        let k_stale = [9u8; 32];
+
+        store
+            .put_classic_split_batch(
+                &[
+                    (k1, b"findings_one".to_vec()),
+                    (k2, b"findings_two".to_vec()),
+                    (k_stale, b"stale_findings".to_vec()),
+                ],
+                &[
+                    (k1, b"bundle_one".to_vec()),
+                    (k2, b"bundle_two".to_vec()),
+                    (k_stale, b"stale_bundle".to_vec()),
+                ],
+                &[k1, k2, k_stale],
+            )
+            .expect("initial split write");
+
+        assert_eq!(store.classic_findings_count().expect("count"), 3);
+        assert_eq!(store.classic_summary_bundle_count().expect("count"), 3);
+
+        // Corrupt `classic_summary_bundles_v2` completely: findings-only batch read MUST still succeed!
+        store
+            .write_raw_classic_bundle_for_test(&k1, b"corrupt_bundle_garbage")
+            .expect("corrupt k1 bundle");
+        store
+            .write_raw_classic_bundle_for_test(&k2, b"corrupt_bundle_garbage")
+            .expect("corrupt k2 bundle");
+
+        let f_only = store
+            .get_classic_findings_batch(&[k1, k2])
+            .expect("findings-only read must succeed");
+        assert_eq!(f_only[0].as_deref(), Some(b"findings_one".as_slice()));
+        assert_eq!(f_only[1].as_deref(), Some(b"findings_two".as_slice()));
+
+        // Reading bundles sees the corruption cleanly as None (never panics).
+        let b_only = store
+            .get_classic_summary_bundles_batch(&[k1, k2])
+            .expect("bundle read");
+        assert!(b_only[0].is_none());
+        assert!(b_only[1].is_none());
+
+        // Atomic prune removes stale key from BOTH tables; unchanged check performs no prune.
+        assert!(store
+            .prune_classic_stale_if_needed(&[k1, k2])
+            .expect("prune stale"));
+        assert_eq!(store.classic_findings_count().expect("count"), 2);
+        assert_eq!(store.classic_summary_bundle_count().expect("count"), 2);
+        assert!(!store
+            .prune_classic_stale_if_needed(&[k1, k2])
+            .expect("no-op prune"));
     }
 }

@@ -33,3 +33,11 @@ keycloak/
 security/
 shopizer/
 spring-petclinic/
+
+# Temporary evaluation & benchmark suites
+external_eval/
+round2_benchmark/
+adversarial_loop/
+twin_suite/
+*.stats
+output.txt

@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use std::cell::RefCell;
+
+thread_local! {
+    static PY_PARSER: RefCell<Option<tree_sitter::Parser>> = const { RefCell::new(None) };
+    static JAVA_PARSER: RefCell<Option<tree_sitter::Parser>> = const { RefCell::new(None) };
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Span {
@@ -42,32 +47,55 @@ pub struct UnifiedParser;
 
 impl UnifiedParser {
     pub fn parse(code: &str, language: &str) -> Result<AstNode, String> {
-        let mut parser = tree_sitter::Parser::new();
-        let lang = match language.to_lowercase().as_str() {
-            "python" => tree_sitter_python::language(),
-            "java" => tree_sitter_java::language(),
-            _ => return Err(format!("Unsupported language: {}", language)),
-        };
-
-        parser.set_language(lang).map_err(|e| e.to_string())?;
+        let is_python = language.eq_ignore_ascii_case("python");
+        let is_java = language.eq_ignore_ascii_case("java");
+        if !is_python && !is_java {
+            return Err(format!("Unsupported language: {}", language));
+        }
 
         let preprocessed_code;
-        let code_to_parse = if language.to_lowercase() == "python" {
+        let code_to_parse = if is_python {
             preprocessed_code = preprocess_python(code);
             &preprocessed_code
         } else {
             code
         };
 
-        let tree = parser
-            .parse(code_to_parse, None)
-            .ok_or_else(|| "Failed to parse code".to_string())?;
+        let slot = if is_python { &PY_PARSER } else { &JAVA_PARSER };
+        slot.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            if borrow.is_none() {
+                let mut p = tree_sitter::Parser::new();
+                let lang = if is_python {
+                    tree_sitter_python::language()
+                } else {
+                    tree_sitter_java::language()
+                };
+                p.set_language(lang).map_err(|e| e.to_string())?;
+                *borrow = Some(p);
+            }
+            let parser = borrow.as_mut().expect("parser initialized");
+            let tree = parser
+                .parse(code_to_parse, None)
+                .ok_or_else(|| "Failed to parse code".to_string())?;
 
-        let root_node = tree.root_node();
-        Ok(Self::convert_node(root_node, code_to_parse, language))
+            let root_node = tree.root_node();
+            let mut next_id: u64 = 1;
+            Ok(Self::convert_node(
+                root_node,
+                code_to_parse,
+                language,
+                &mut next_id,
+            ))
+        })
     }
 
-    fn convert_node(node: tree_sitter::Node, code: &str, language: &str) -> AstNode {
+    fn convert_node(
+        node: tree_sitter::Node,
+        code: &str,
+        language: &str,
+        next_id: &mut u64,
+    ) -> AstNode {
         let node_type = node.kind();
         let raw = node.utf8_text(code.as_bytes()).unwrap_or("").to_string();
 
@@ -80,54 +108,59 @@ impl UnifiedParser {
             end_column: end.column,
         };
 
-        let kind = match (language.to_lowercase().as_str(), node_type) {
+        let kind = match (is_py_java(language), node_type) {
             // Python Mapping
-            ("python", "call") => NodeKind::CallExpression,
-            ("python", "assignment")
-            | ("python", "augmented_assignment")
-            | ("python", "named_expression") => NodeKind::AssignmentExpression,
-            ("python", "identifier") => NodeKind::Identifier,
-            ("python", "string")
-            | ("python", "integer")
-            | ("python", "float")
-            | ("python", "true")
-            | ("python", "false")
-            | ("python", "none") => NodeKind::Literal,
-            ("python", "if_statement") => NodeKind::IfStatement,
-            ("python", "while_statement") => NodeKind::WhileStatement,
-            ("python", "for_statement") => NodeKind::ForStatement,
-            ("python", "try_statement") => NodeKind::TryStatement,
-            ("python", "except_clause") => NodeKind::CatchClause,
-            ("python", "with_statement") => NodeKind::WithStatement,
-            ("python", "with_item") => NodeKind::WithItem,
-            ("python", "block") => NodeKind::Block,
-            ("python", "return_statement") => NodeKind::ReturnStatement,
+            (true, "call") => NodeKind::CallExpression,
+            (true, "assignment")
+            | (true, "augmented_assignment")
+            | (true, "named_expression") => NodeKind::AssignmentExpression,
+            (true, "identifier") => NodeKind::Identifier,
+            (true, "string")
+            | (true, "integer")
+            | (true, "float")
+            | (true, "true")
+            | (true, "false")
+            | (true, "none") => NodeKind::Literal,
+            (true, "if_statement") => NodeKind::IfStatement,
+            (true, "while_statement") => NodeKind::WhileStatement,
+            (true, "for_statement") => NodeKind::ForStatement,
+            (true, "try_statement") => NodeKind::TryStatement,
+            (true, "except_clause") => NodeKind::CatchClause,
+            (true, "with_statement") => NodeKind::WithStatement,
+            (true, "with_item") => NodeKind::WithItem,
+            (true, "block") => NodeKind::Block,
+            (true, "return_statement") => NodeKind::ReturnStatement,
 
             // Java Mapping
-            ("java", "method_invocation") | ("java", "object_creation_expression") => {
+            (false, "method_invocation") | (false, "object_creation_expression") => {
                 NodeKind::CallExpression
             }
-            ("java", "assignment_expression") => NodeKind::AssignmentExpression,
-            ("java", "variable_declarator") => NodeKind::VariableDeclarator,
-            ("java", "identifier") => NodeKind::Identifier,
-            ("java", "string_literal")
-            | ("java", "decimal_integer_literal")
-            | ("java", "boolean_literal")
-            | ("java", "null_literal") => NodeKind::Literal,
-            ("java", "if_statement") => NodeKind::IfStatement,
-            ("java", "while_statement") => NodeKind::WhileStatement,
-            ("java", "for_statement") | ("java", "enhanced_for_statement") => {
+            (false, "assignment_expression") => NodeKind::AssignmentExpression,
+            (false, "variable_declarator") => NodeKind::VariableDeclarator,
+            (false, "identifier") => NodeKind::Identifier,
+            (false, "string_literal")
+            | (false, "decimal_integer_literal")
+            | (false, "boolean_literal")
+            | (false, "null_literal") => NodeKind::Literal,
+            (false, "if_statement") => NodeKind::IfStatement,
+            (false, "while_statement") => NodeKind::WhileStatement,
+            (false, "for_statement") | (false, "enhanced_for_statement") => {
                 NodeKind::ForStatement
             }
-            ("java", "do_statement") => NodeKind::DoWhileStatement,
-            ("java", "try_statement") => NodeKind::TryStatement,
-            ("java", "catch_clause") => NodeKind::CatchClause,
-            ("java", "block") => NodeKind::Block,
-            ("java", "return_statement") => NodeKind::ReturnStatement,
+            (false, "do_statement") => NodeKind::DoWhileStatement,
+            (false, "try_statement") | (false, "try_with_resources_statement") => {
+                NodeKind::TryStatement
+            }
+            (false, "catch_clause") => NodeKind::CatchClause,
+            (false, "block") => NodeKind::Block,
+            (false, "return_statement") => NodeKind::ReturnStatement,
 
             // Fallbacks
             (_, other) => NodeKind::Unknown(other.to_string()),
         };
+
+        let my_id = *next_id;
+        *next_id += 1;
 
         let mut children = Vec::new();
         let mut cursor = node.walk();
@@ -135,7 +168,7 @@ impl UnifiedParser {
             loop {
                 let child = cursor.node();
                 if child.is_named() {
-                    children.push(Self::convert_node(child, code, language));
+                    children.push(Self::convert_node(child, code, language, next_id));
                 }
                 if !cursor.goto_next_sibling() {
                     break;
@@ -144,13 +177,18 @@ impl UnifiedParser {
         }
 
         AstNode {
-            id: Uuid::new_v4().to_string(),
+            id: my_id.to_string(),
             kind,
             span,
             children,
             raw,
         }
     }
+}
+
+#[inline]
+fn is_py_java(language: &str) -> bool {
+    language.eq_ignore_ascii_case("python")
 }
 
 fn preprocess_python(code: &str) -> String {

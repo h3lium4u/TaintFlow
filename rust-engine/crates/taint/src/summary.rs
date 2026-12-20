@@ -734,6 +734,15 @@ impl SummaryInferer {
 
 // ─── Project-Wide Summary Registry ─────────────────────────────────────────────
 
+/// Serializable per-file summary bundle for incremental caching inside `cache.redb`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FileSummaryBundle {
+    pub package: Option<String>,
+    pub class_name: Option<String>,
+    pub imports: Vec<(String, String)>,
+    pub summaries: Vec<FunctionSummary>,
+}
+
 /// High-performance repository storing inferred function summaries across an entire project.
 #[derive(Debug, Default, Clone)]
 pub struct ProjectSummaryRegistry {
@@ -986,6 +995,22 @@ impl ProjectSummaryRegistry {
         language: &str,
         model_registry: Option<&ActiveModelRegistry>,
     ) {
+        if let Ok(ast) = UnifiedParser::parse(code, language) {
+            let mut norm = Normalizer::new();
+            let normalized = norm.normalize(&ast, language);
+            self.index_normalized(file_path, code, &normalized, language, model_registry);
+        }
+    }
+
+    /// Index all functions from an already-normalized AST (eliminates redundant tree-sitter parses).
+    pub fn index_normalized(
+        &mut self,
+        file_path: &str,
+        code: &str,
+        normalized: &NormalizedNode,
+        language: &str,
+        model_registry: Option<&ActiveModelRegistry>,
+    ) {
         // Extract package declaration if present in source text
         for line in code.lines() {
             let trimmed = line.trim();
@@ -1008,10 +1033,45 @@ impl ProjectSummaryRegistry {
                 .insert(file_path.to_string(), stem.to_string());
         }
 
-        if let Ok(ast) = UnifiedParser::parse(code, language) {
-            let mut norm = Normalizer::new();
-            let normalized = norm.normalize(&ast, language);
-            self.index_node(file_path, &normalized, language, model_registry);
+        self.index_node(file_path, normalized, language, model_registry);
+    }
+
+    /// Export a compact serializable bundle for a single indexed file.
+    pub fn export_file_bundle(&self, file_path: &str) -> FileSummaryBundle {
+        let imports = self
+            .file_imports
+            .get(file_path)
+            .map(|m| {
+                let mut v: Vec<(String, String)> =
+                    m.iter().map(|(k, val)| (k.clone(), val.clone())).collect();
+                v.sort();
+                v
+            })
+            .unwrap_or_default();
+        FileSummaryBundle {
+            package: self.file_packages.get(file_path).cloned(),
+            class_name: self.file_classes.get(file_path).cloned(),
+            imports,
+            summaries: self.by_file.get(file_path).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Import a previously cached per-file summary bundle without re-parsing source code.
+    pub fn import_file_bundle(&mut self, file_path: &str, bundle: FileSummaryBundle) {
+        if let Some(pkg) = bundle.package {
+            self.file_packages.insert(file_path.to_string(), pkg);
+        }
+        if let Some(cls) = bundle.class_name {
+            self.file_classes.insert(file_path.to_string(), cls);
+        }
+        if !bundle.imports.is_empty() {
+            let entry = self.file_imports.entry(file_path.to_string()).or_default();
+            for (k, v) in bundle.imports {
+                entry.insert(k, v);
+            }
+        }
+        for summary in bundle.summaries {
+            self.register(summary);
         }
     }
 

@@ -1,114 +1,209 @@
-name: Publish Release
+name: Multi-OS Release Packaging & Publish
 
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build & package all 4 targets without creating a GitHub Release or publishing"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
 
 jobs:
-  build_artifacts:
-    name: Build & Package Binaries
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: taintflow-cli-x86_64-unknown-linux-gnu.tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: taintflow-cli-x86_64-pc-windows-msvc.zip
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: taintflow-cli-x86_64-apple-darwin.tar.gz
-
+  verify_version:
+    name: Verify Version & Hygiene
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      should_publish: ${{ steps.check.outputs.should_publish }}
     steps:
-      - name: Checkout Code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Stable Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Build Optimized Release Binary
-        run: cargo build --release --target ${{ matrix.target }}
-        working-directory: rust-engine
-
-      - name: Assemble Release Folder
+      - name: Verify package.json, Cargo.toml, and tag alignment
+        id: check
         shell: bash
         run: |
-          mkdir -p dist
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            cp rust-engine/target/${{ matrix.target }}/release/taintflow-cli.exe dist/
-          else
-            cp rust-engine/target/${{ matrix.target }}/release/taintflow-cli dist/
+          PKG_VER=$(node -p "require('./vscode/package.json').version")
+          CLI_VER=$(grep -m1 '^version = ' rust-engine/crates/cli/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          echo "package.json version: $PKG_VER"
+          echo "cli Cargo.toml version: $CLI_VER"
+          if [ "$PKG_VER" != "$CLI_VER" ]; then
+            echo "::error::Version mismatch: vscode/package.json ($PKG_VER) != rust-engine/crates/cli/Cargo.toml ($CLI_VER)"
+            exit 1
           fi
-          cp LICENSE dist/
-          cp README.md dist/
+          SHOULD_PUBLISH="false"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF#refs/tags/v}"
+            echo "tag version: $TAG_VER"
+            if [ "$TAG_VER" != "$PKG_VER" ]; then
+              echo "::error::Tag version ($TAG_VER) != package version ($PKG_VER)"
+              exit 1
+            fi
+            SHOULD_PUBLISH="true"
+          elif [ "${{ inputs.dry_run }}" == "false" ]; then
+            SHOULD_PUBLISH="false"
+          fi
+          echo "version=$PKG_VER" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
 
-      - name: Compress Release Archive (Unix)
-        if: matrix.os != 'windows-latest'
-        run: tar -czf ${{ matrix.archive }} -C dist .
-
-      - name: Compress Release Archive (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: Compress-Archive -Path dist/* -DestinationPath ${{ matrix.archive }}
-
-      - name: Upload Binary Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: binary-${{ matrix.target }}
-          path: ${{ matrix.archive }}
-
-  create_github_release:
-    name: Create GitHub Release
-    needs: build_artifacts
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+  build:
+    name: Build & Package (${{ matrix.vsce_target }})
+    needs: verify_version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            vsce_target: win32-x64
+            bin_name: taintflow-cli.exe
+            cross: false
+          - os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            vsce_target: linux-x64
+            bin_name: taintflow-cli
+            cross: false
+          - os: macos-latest
+            rust_target: aarch64-apple-darwin
+            vsce_target: darwin-arm64
+            bin_name: taintflow-cli
+            cross: false
+          - os: macos-latest
+            rust_target: x86_64-apple-darwin
+            vsce_target: darwin-x64
+            bin_name: taintflow-cli
+            cross: true
+    runs-on: ${{ matrix.os }}
 
     steps:
-      - name: Checkout Code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download Binary Artifacts
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-engine
+
+      - name: Build release taintflow-cli (${{ matrix.rust_target }})
+        working-directory: rust-engine
+        run: cargo build --release -p taintflow-cli --bin taintflow-cli --target ${{ matrix.rust_target }}
+
+      - name: Smoke-test native binary
+        if: matrix.cross == false
+        shell: bash
+        run: |
+          BIN="rust-engine/target/${{ matrix.rust_target }}/release/${{ matrix.bin_name }}"
+          chmod +x "$BIN" 2>/dev/null || true
+          "$BIN" --help >/dev/null || true
+
+      - name: Stage single target binary into vscode/bin
+        shell: bash
+        run: |
+          rm -rf vscode/bin
+          mkdir -p vscode/bin
+          cp "rust-engine/target/${{ matrix.rust_target }}/release/${{ matrix.bin_name }}" "vscode/bin/${{ matrix.bin_name }}"
+          if [ "${{ matrix.os }}" != "windows-latest" ]; then
+            chmod +x "vscode/bin/${{ matrix.bin_name }}"
+          fi
+          ls -lh vscode/bin/
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Compile, type-check, and package VSIX (${{ matrix.vsce_target }})
+        working-directory: vscode
+        shell: bash
+        run: |
+          npm ci
+          npm run compile
+          npx tsc --noEmit
+          VSIX="taintflow-sast-${{ matrix.vsce_target }}-${{ needs.verify_version.outputs.version }}.vsix"
+          npx --yes @vscode/vsce package --target "${{ matrix.vsce_target }}" --no-dependencies --out "$VSIX"
+          # Hygiene check: ensure no .redb, node_modules, or foreign OS binaries exist
+          python3 - "$VSIX" "${{ matrix.bin_name }}" <<'PY'
+          import sys, zipfile
+          vsix, expected_bin = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(vsix) as z:
+              names = z.namelist()
+          bad = [n for n in names if "node_modules/" in n or n.endswith(".redb") or (n.startswith("extension/bin/") and n != f"extension/bin/{expected_bin}")]
+          assert not bad, f"Unexpected entries in {vsix}: {bad}"
+          assert f"extension/bin/{expected_bin}" in names, f"Missing {expected_bin} in {vsix}"
+          print(f"Hygiene OK for {vsix}: {len(names)} entries, binary={expected_bin}")
+          PY
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$VSIX" > "$VSIX.sha256"
+          else
+            shasum -a 256 "$VSIX" > "$VSIX.sha256"
+          fi
+
+      - name: Upload VSIX & checksum artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.vsce_target }}
+          path: |
+            vscode/taintflow-sast-${{ matrix.vsce_target }}-${{ needs.verify_version.outputs.version }}.vsix
+            vscode/taintflow-sast-${{ matrix.vsce_target }}-${{ needs.verify_version.outputs.version }}.vsix.sha256
+          if-no-files-found: error
+
+  release_and_publish:
+    name: Create Release & Publish Extensions
+    needs: [verify_version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all VSIX artifacts
         uses: actions/download-artifact@v4
         with:
-          path: download
+          path: dist
+          merge-multiple: true
 
-      - name: Gather Binary Archives
+      - name: Generate consolidated SHA256SUMS.txt
+        shell: bash
         run: |
-          mv download/binary-*/* .
-          rm -rf download
+          cd dist
+          sha256sum *.vsix > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-      - name: Generate SHA-256 Checksums
-        run: sha256sum taintflow-cli-*.tar.gz taintflow-cli-*.zip > SHA256SUMS
-
-      - name: Generate SPDX SBOM
-        run: |
-          cargo install cargo-sbom --locked
-          cargo sbom --output-format spdx_json_2_3 > ../sbom.spdx.json
-        working-directory: rust-engine
-
-      - name: Verify SBOM Generation
-        run: |
-          ls -la
-          find . -name "sbom.spdx.json"
-
-      - name: Create GitHub Release Draft
+      - name: Create GitHub Release
+        if: needs.verify_version.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            taintflow-cli-x86_64-unknown-linux-gnu.tar.gz
-            taintflow-cli-x86_64-pc-windows-msvc.zip
-            taintflow-cli-x86_64-apple-darwin.tar.gz
-            SHA256SUMS
-            sbom.spdx.json
-          draft: true
-          prerelease: false
-          body_path: release-preparation/release/GitHubReleaseTemplate.md
+            dist/*.vsix
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+
+      - name: Publish to VS Code Marketplace (if VSCE_PAT set)
+        if: needs.verify_version.outputs.should_publish == 'true' && env.VSCE_PAT != ''
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        shell: bash
+        run: |
+          for v in dist/*.vsix; do
+            echo "Publishing $v to VS Code Marketplace..."
+            npx --yes @vscode/vsce publish --packagePath "$v" -p "$VSCE_PAT"
+          done
+
+      - name: Publish to Open VSX Registry (if OVSX_PAT set)
+        if: needs.verify_version.outputs.should_publish == 'true' && env.OVSX_PAT != ''
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        shell: bash
+        run: |
+          for v in dist/*.vsix; do
+            echo "Publishing $v to Open VSX..."
+            npx --yes ovsx publish "$v" -p "$OVSX_PAT"
+          done

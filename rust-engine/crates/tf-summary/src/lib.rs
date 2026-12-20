@@ -3,20 +3,46 @@
 
 pub mod algebra;
 pub mod ast_recovery;
+pub mod ast_scan;
 pub mod canonical;
+pub mod charset;
 pub mod const_eval;
+pub mod grammar;
 pub mod guard;
+pub mod model_pack;
 pub mod scc;
 pub mod scope_g;
+pub mod semantic_infer;
+pub mod sink_args;
 pub mod summarizer;
 pub mod trust;
+pub mod typestate;
 
 pub use algebra::{EdgeTransformer, MutationMode, ParamCall, PortKind, SummaryEdge};
-pub use ast_recovery::find_function_ast;
+pub use ast_scan::{decode_source, SOURCE_NORMALIZE_VERSION};
+pub use ast_recovery::{extract_const_literal_maps_from_ast, find_function_ast};
 pub use canonical::{hash_alpha_normalized_function, CanonicalIrHash};
+pub use charset::{
+    charset_proves_safe_for_cwe, compile_anchored_regex_charset, compile_negated_strip_class,
+    cwe_danger_bits, encoder_output_charset, CharSetMask,
+};
+pub use grammar::{analyze_string_grammar, is_proven_parameterized_call, GrammarMask};
+pub use typestate::{infer_hardened_cwes_from_call, is_fluent_builder_method};
 pub use guard::{required_metachars_for_cwe, GuardCollector, GuardVerdict};
+pub use model_pack::{
+    evaluate_ast_pattern_rules, parse_cwe_name, AstPatternRule, AstRuleMatch, CleanCallModel,
+    ModelPack, ModelPackStore, PropagatorModel, ResolvedPackEntry, RuleKind, SanitizerModel,
+    SinkModel, SourceModel, UnlessClause, UnlessScope, BUILTIN_JAVA_CONFIG_YAML,
+    BUILTIN_JAVA_YAML, BUILTIN_PYTHON_CONFIG_YAML, BUILTIN_PYTHON_YAML,
+};
 pub use scc::{compute_sccs_bottom_up, run_scc_fixpoint, FixpointStats, SccPlan, DEFAULT_MAX_SCC_ITERS};
 pub use scope_g::{ScopeGCatalog, ScopeGEntry, ScopeGKind, SCOPE_G_CATALOG_VERSION};
+pub use sink_args::{kw_name, sink_arg_relevant, PosSel, SinkArgs};
+pub use semantic_infer::{
+    export_inferred_decisions_yaml, extract_import_hints, infer_unresolved_call_sink,
+    infer_unresolved_call_sink_v2, looks_parameterized_literal_first_arg, tokenize_stems,
+    InferredApiDecision, INFER_CONFIDENCE_THRESHOLD,
+};
 pub use summarizer::{
     cwe_bit_index, cwe_to_mask, mask_to_cwes, summarize_function, FunctionSummary,
     SummarizerContext, SummaryOpacityEvent, ALL_CWES,
@@ -58,10 +84,10 @@ mod tests {
     proptest! {
         #[test]
         fn edge_composition_is_associative(
-            k1 in any::<u32>(), g1 in any::<u32>(),
-            k2 in any::<u32>(), g2 in any::<u32>(),
-            k3 in any::<u32>(), g3 in any::<u32>(),
-            x  in any::<u32>(),
+            k1 in any::<u128>(), g1 in any::<u128>(),
+            k2 in any::<u128>(), g2 in any::<u128>(),
+            k3 in any::<u128>(), g3 in any::<u128>(),
+            x  in any::<u128>(),
         ) {
             let e1 = EdgeTransformer { keep_mask: TaintMask(k1), gen_mask: TaintMask(g1) };
             let e2 = EdgeTransformer { keep_mask: TaintMask(k2), gen_mask: TaintMask(g2) };
@@ -79,14 +105,14 @@ mod tests {
 
         #[test]
         fn branch_join_clears_bit_iff_both_branches_clear(
-            k_a in any::<u32>(), g_a in any::<u32>(),
-            k_b in any::<u32>(), g_b in any::<u32>(),
+            k_a in any::<u128>(), g_a in any::<u128>(),
+            k_b in any::<u128>(), g_b in any::<u128>(),
         ) {
             let ea = EdgeTransformer { keep_mask: TaintMask(k_a), gen_mask: TaintMask(g_a) };
             let eb = EdgeTransformer { keep_mask: TaintMask(k_b), gen_mask: TaintMask(g_b) };
             let joined = EdgeTransformer::join(ea, eb);
 
-            for bit in 0..32u32 {
+            for bit in 0..128u32 {
                 let m = TaintMask::from_bit(bit);
                 let cleared_in_a = !ea.keep_mask.contains_any(m);
                 let cleared_in_b = !eb.keep_mask.contains_any(m);
@@ -297,8 +323,8 @@ def helper_one(user_id):
     }
 
     #[test]
-    fn cwe_bitmask_roundtrip_all_18_variants() {
-        assert_eq!(mask_to_cwes(TaintMask::ALL).len(), 18);
+    fn cwe_bitmask_roundtrip_all_19_variants() {
+        assert_eq!(mask_to_cwes(TaintMask::ALL).len(), ALL_CWES.len());
         for &cwe in &ALL_CWES {
             let mask = cwe_to_mask(cwe);
             assert_eq!(mask_to_cwes(mask), vec![cwe]);
@@ -327,8 +353,10 @@ def helper_one(user_id):
         let fn_start_line = body.first().map(|n| n.span.start_line as u32).unwrap_or(0);
         let fn_ast = find_function_ast(&ast, &name, fn_start_line);
         let empty = BTreeMap::new();
+        let builtin = ModelPackStore::builtin_only();
         let mut ctx = SummarizerContext::empty("java", "Test.java", &empty);
         ctx.fn_ast = fn_ast;
+        ctx.model_packs = Some(&builtin);
         summarize_function(&name, None, &params, &body, &ctx)
     }
 
@@ -538,6 +566,28 @@ class Test {
             fw_safe.edges
         );
 
+        // 1b. Java ByteArrayOutputStream / StringWriter inside try-with-resources must NOT emit CWE79
+        let baos_safe = summarize_java_fn(
+            r#"
+class Test {
+    byte[] bufferData(byte[] raw) throws Exception {
+        try (java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream()) {
+            buf.write(raw, 0, raw.length);
+            return buf.toByteArray();
+        }
+    }
+}
+"#,
+        );
+        assert!(
+            !baos_safe
+                .edges
+                .iter()
+                .any(|e| matches!(e.to, PortKind::Sink { cwe_mask, .. } if cwe_mask.contains_any(cwe_to_mask(CWE::CWE79)))),
+            "ByteArrayOutputStream.write must not be flagged as HTTP XSS (CWE79): {:?}",
+            baos_safe.edges
+        );
+
         // 2. Java HashMap constant-key precision: safe key read clears taint, tainted key read preserves taint
         let map_safe = summarize_java_fn(
             r#"
@@ -596,8 +646,10 @@ class Test {
             let fn_start_line = body.first().map(|n| n.span.start_line as u32).unwrap_or(0);
             let fn_ast = find_function_ast(&ast, &name, fn_start_line);
             let empty = BTreeMap::new();
+            let builtin = ModelPackStore::builtin_only();
             let mut ctx = SummarizerContext::empty("python", "test.py", &empty);
             ctx.fn_ast = fn_ast;
+            ctx.model_packs = Some(&builtin);
             summarize_function(&name, None, &params, &body, &ctx)
         };
 

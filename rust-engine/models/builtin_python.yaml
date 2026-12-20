@@ -1,0 +1,91 @@
+pack: builtin-python
+version: 1
+
+sinks:
+  - lang: python
+    callees:
+      - "os.symlink"
+      - "Path.symlink_to"
+      - "pathlib.Path.symlink_to"
+    cwe: "CWE-22"
+    args: [0, 1]
+    trust: "Curated"
+  - lang: python
+    callees:
+      - "re.match"
+      - "re.search"
+      - "re.findall"
+      - "re.fullmatch"
+      - "re.finditer"
+      - "re.sub"
+    cwe: "CWE-400"
+    args: [0]
+    trust: "Curated"
+  - lang: python
+    callees:
+      - "search_s"
+      - "search_st"
+      - "search_ext"
+      - "search_ext_s"
+      - "LDAPObject.search_s"
+      - "SimpleLDAPObject.search_s"
+    cwe: "CWE-90"
+    args: [0, 2]
+    kwargs: ["base", "filterstr"]
+    allow_method_suffix: true
+    trust: "Curated"
+  - lang: python
+    callees:
+      - "ldap3.Connection.search"
+      - "Connection.search"
+    cwe: "CWE-90"
+    args: [0, 1]
+    kwargs: ["search_base", "search_filter"]
+    trust: "Curated"
+
+propagators:
+  - lang: python
+    callees:
+      - "zipfile.ZipFile"
+      - "ZipFile"
+      - "ZipFile.namelist"
+      - "ZipFile.infolist"
+      - "ZipFile.read"
+      - "ZipFile.open"
+    propagate_receiver: true
+    trust: "Curated"
+    allow_method_suffix: false
+
+sanitizers:
+  - lang: python
+    callee: "re.escape"
+    clears: ["CWE-400"]
+    trust: "Curated"
+  - lang: python
+    callees:
+      - "ldap.filter.escape_filter_chars"
+      - "escape_filter_chars"
+      - "ldap.dn.escape_dn_chars"
+      - "escape_dn_chars"
+      - "ldap.filter.filter_format"
+      - "filter_format"
+    clears: ["CWE-90"]
+    trust: "Curated"
+
+safe_receivers:
+  - lang: python
+    role: "filewriter"
+    types:
+      - "filewriter"
+    factories:
+      - "open"
+      - "io.open"
+      - "codecs.open"
+      - "tempfile.NamedTemporaryFile"
+      - "tempfile.TemporaryFile"
+      - "NamedTemporaryFile"
+      - "TemporaryFile"
+      - "io.StringIO"
+      - "io.BytesIO"
+      - "StringIO"
+      - "BytesIO"

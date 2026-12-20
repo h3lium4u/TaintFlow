@@ -1,6 +1,6 @@
 //! `SummaryStore` trait + `RedbSummaryStore` (`redb` + `postcard` + BLAKE3 checksums).
 
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +13,31 @@ use crate::merkle::{EnvQueryKind, RecordedEnvQuery, SUMMARY_SCHEMA_VERSION};
 
 const SUMMARIES_TABLE: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("summaries");
 const INDEX_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("fn_index");
+const CLASSIC_FINDINGS_TABLE: TableDefinition<&[u8; 32], &[u8]> =
+    TableDefinition::new("classic_findings_v2");
+const CLASSIC_SUMMARY_BUNDLES_TABLE: TableDefinition<&[u8; 32], &[u8]> =
+    TableDefinition::new("classic_summary_bundles_v2");
 const LAST_INDEX_KEY: &str = "latest_index_v1";
+
+/// Wraps arbitrary serialized payload bytes in a BLAKE3-checksummed envelope.
+pub fn checksum_seal_bytes(payload: &[u8]) -> StoreResult<Vec<u8>> {
+    let checksum = compute_payload_checksum(payload).0;
+    let env = ChecksummedEnvelope {
+        payload: payload.to_vec(),
+        checksum,
+    };
+    postcard::to_allocvec(&env).map_err(|e| StoreError::Codec(e.to_string()))
+}
+
+/// Verifies and unwraps a BLAKE3-checksummed byte envelope; returns `None` on corruption.
+pub fn checksum_unseal_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let env: ChecksummedEnvelope = postcard::from_bytes(bytes).ok()?;
+    let actual = compute_payload_checksum(&env.payload);
+    if actual.0 != env.checksum {
+        return None;
+    }
+    Some(env.payload)
+}
 
 #[derive(Debug, Clone)]
 pub enum StoreError {
@@ -215,6 +239,30 @@ pub trait SummaryStore: Send + Sync {
     fn store_bytes(&self) -> u64;
     fn compact(&self) -> StoreResult<bool>;
     fn clear(&self) -> StoreResult<()>;
+    /// Loads per-file classic findings blobs ONLY (never touches `classic_summary_bundles_v2`).
+    fn get_classic_findings_batch(&self, keys: &[[u8; 32]]) -> StoreResult<Vec<Option<Vec<u8>>>> {
+        Ok(vec![None; keys.len()])
+    }
+    /// Lazily loads per-file classic `FileSummaryBundle` blobs (called only when dirty files exist).
+    fn get_classic_summary_bundles_batch(
+        &self,
+        keys: &[[u8; 32]],
+    ) -> StoreResult<Vec<Option<Vec<u8>>>> {
+        Ok(vec![None; keys.len()])
+    }
+    /// Atomically writes dirty classic findings and summary bundles and prunes deleted keys from both tables.
+    fn put_classic_split_batch(
+        &self,
+        _findings_entries: &[([u8; 32], Vec<u8>)],
+        _bundle_entries: &[([u8; 32], Vec<u8>)],
+        _keep_keys: &[[u8; 32]],
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+    /// Checks via read transaction whether stale classic keys exist and prunes both tables only if needed.
+    fn prune_classic_stale_if_needed(&self, _keep_keys: &[[u8; 32]]) -> StoreResult<bool> {
+        Ok(false)
+    }
 }
 
 /// Pure in-memory store (used for `--no-cache` or ephemeral unit tests).
@@ -388,12 +436,12 @@ impl RedbSummaryStore {
         };
 
         // Check via read transaction first so warm 0-edit opens perform ZERO write transactions!
-        let tables_exist = db
-            .begin_read()
-            .ok()
-            .is_some_and(|rx| {
-                rx.open_table(SUMMARIES_TABLE).is_ok() && rx.open_table(INDEX_TABLE).is_ok()
-            });
+        let tables_exist = db.begin_read().ok().is_some_and(|rx| {
+            rx.open_table(SUMMARIES_TABLE).is_ok()
+                && rx.open_table(INDEX_TABLE).is_ok()
+                && rx.open_table(CLASSIC_FINDINGS_TABLE).is_ok()
+                && rx.open_table(CLASSIC_SUMMARY_BUNDLES_TABLE).is_ok()
+        });
         if !tables_exist {
             let tx = db
                 .begin_write()
@@ -404,6 +452,12 @@ impl RedbSummaryStore {
                     .map_err(|e| StoreError::Backend(e.to_string()))?;
                 let _ = tx
                     .open_table(INDEX_TABLE)
+                    .map_err(|e| StoreError::Backend(e.to_string()))?;
+                let _ = tx
+                    .open_table(CLASSIC_FINDINGS_TABLE)
+                    .map_err(|e| StoreError::Backend(e.to_string()))?;
+                let _ = tx
+                    .open_table(CLASSIC_SUMMARY_BUNDLES_TABLE)
                     .map_err(|e| StoreError::Backend(e.to_string()))?;
             }
             tx.commit()
@@ -439,6 +493,61 @@ impl RedbSummaryStore {
         tx.commit()
             .map_err(|e| StoreError::Backend(e.to_string()))?;
         Ok(())
+    }
+
+    /// Overwrites raw bytes in `classic_summary_bundles_v2` (used in lazy-read tests).
+    pub fn write_raw_classic_bundle_for_test(
+        &self,
+        key: &[u8; 32],
+        raw_bytes: &[u8],
+    ) -> StoreResult<()> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let tx = db
+            .begin_write()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        {
+            let mut tbl = tx
+                .open_table(CLASSIC_SUMMARY_BUNDLES_TABLE)
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+            tbl.insert(key, raw_bytes)
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Returns the number of rows currently stored in `classic_summary_bundles_v2`.
+    pub fn classic_summary_bundle_count(&self) -> StoreResult<u64> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let rx = db
+            .begin_read()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let tbl = rx
+            .open_table(CLASSIC_SUMMARY_BUNDLES_TABLE)
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        tbl.len().map_err(|e| StoreError::Backend(e.to_string()))
+    }
+
+    /// Returns the number of rows currently stored in `classic_findings_v2`.
+    pub fn classic_findings_count(&self) -> StoreResult<u64> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let rx = db
+            .begin_read()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let tbl = rx
+            .open_table(CLASSIC_FINDINGS_TABLE)
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        tbl.len().map_err(|e| StoreError::Backend(e.to_string()))
     }
 }
 
@@ -688,9 +797,241 @@ impl SummaryStore for RedbSummaryStore {
                 .open_table(INDEX_TABLE)
                 .map_err(|e| StoreError::Backend(e.to_string()))?;
             let _ = idx_tbl.remove(LAST_INDEX_KEY);
+            let mut cls_tbl = tx
+                .open_table(CLASSIC_FINDINGS_TABLE)
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let cls_keys: Vec<[u8; 32]> = cls_tbl
+                .iter()
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .filter_map(|res| res.ok().map(|(k, _)| *k.value()))
+                .collect();
+            for k in cls_keys {
+                let _ = cls_tbl.remove(&k);
+            }
+            let mut bdl_tbl = tx
+                .open_table(CLASSIC_SUMMARY_BUNDLES_TABLE)
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let bdl_keys: Vec<[u8; 32]> = bdl_tbl
+                .iter()
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .filter_map(|res| res.ok().map(|(k, _)| *k.value()))
+                .collect();
+            for k in bdl_keys {
+                let _ = bdl_tbl.remove(&k);
+            }
         }
         tx.commit()
             .map_err(|e| StoreError::Backend(e.to_string()))?;
         Ok(())
+    }
+
+    fn get_classic_findings_batch(&self, keys: &[[u8; 32]]) -> StoreResult<Vec<Option<Vec<u8>>>> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let rx = db
+            .begin_read()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let tbl = rx
+            .open_table(CLASSIC_FINDINGS_TABLE)
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            let val = tbl
+                .get(k)
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .and_then(|v| checksum_unseal_bytes(v.value()));
+            out.push(val);
+        }
+        Ok(out)
+    }
+
+    fn get_classic_summary_bundles_batch(
+        &self,
+        keys: &[[u8; 32]],
+    ) -> StoreResult<Vec<Option<Vec<u8>>>> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let rx = db
+            .begin_read()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let tbl = rx
+            .open_table(CLASSIC_SUMMARY_BUNDLES_TABLE)
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            let val = tbl
+                .get(k)
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .and_then(|v| checksum_unseal_bytes(v.value()));
+            out.push(val);
+        }
+        Ok(out)
+    }
+
+    fn put_classic_split_batch(
+        &self,
+        findings_entries: &[([u8; 32], Vec<u8>)],
+        bundle_entries: &[([u8; 32], Vec<u8>)],
+        keep_keys: &[[u8; 32]],
+    ) -> StoreResult<()> {
+        let keep_set: std::collections::BTreeSet<[u8; 32]> = keep_keys.iter().copied().collect();
+        let mut sealed_findings: Vec<([u8; 32], Vec<u8>)> =
+            Vec::with_capacity(findings_entries.len());
+        for (k, raw) in findings_entries {
+            sealed_findings.push((*k, checksum_seal_bytes(raw)?));
+        }
+        let mut sealed_bundles: Vec<([u8; 32], Vec<u8>)> =
+            Vec::with_capacity(bundle_entries.len());
+        for (k, raw) in bundle_entries {
+            sealed_bundles.push((*k, checksum_seal_bytes(raw)?));
+        }
+
+        let db = self
+            .db
+            .lock()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let tx = db
+            .begin_write()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        {
+            let mut f_tbl = tx
+                .open_table(CLASSIC_FINDINGS_TABLE)
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let f_stale: Vec<[u8; 32]> = f_tbl
+                .iter()
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .filter_map(|res| {
+                    res.ok().and_then(|(k, _)| {
+                        let kv = *k.value();
+                        if keep_set.contains(&kv) {
+                            None
+                        } else {
+                            Some(kv)
+                        }
+                    })
+                })
+                .collect();
+            for sk in f_stale {
+                let _ = f_tbl.remove(&sk);
+            }
+            for (k, v) in &sealed_findings {
+                f_tbl
+                    .insert(k, v.as_slice())
+                    .map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
+
+            let mut b_tbl = tx
+                .open_table(CLASSIC_SUMMARY_BUNDLES_TABLE)
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let b_stale: Vec<[u8; 32]> = b_tbl
+                .iter()
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .filter_map(|res| {
+                    res.ok().and_then(|(k, _)| {
+                        let kv = *k.value();
+                        if keep_set.contains(&kv) {
+                            None
+                        } else {
+                            Some(kv)
+                        }
+                    })
+                })
+                .collect();
+            for sk in b_stale {
+                let _ = b_tbl.remove(&sk);
+            }
+            for (k, v) in &sealed_bundles {
+                b_tbl
+                    .insert(k, v.as_slice())
+                    .map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        Ok(())
+    }
+
+    fn prune_classic_stale_if_needed(&self, keep_keys: &[[u8; 32]]) -> StoreResult<bool> {
+        let keep_len = keep_keys.len() as u64;
+        let db = self
+            .db
+            .lock()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let needs_prune = {
+            let rx = db
+                .begin_read()
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let f_len = rx
+                .open_table(CLASSIC_FINDINGS_TABLE)
+                .ok()
+                .and_then(|t| t.len().ok())
+                .unwrap_or(0);
+            let b_len = rx
+                .open_table(CLASSIC_SUMMARY_BUNDLES_TABLE)
+                .ok()
+                .and_then(|t| t.len().ok())
+                .unwrap_or(0);
+            f_len != keep_len || b_len != keep_len
+        };
+        if !needs_prune {
+            return Ok(false);
+        }
+        let keep_set: std::collections::BTreeSet<[u8; 32]> = keep_keys.iter().copied().collect();
+        let tx = db
+            .begin_write()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let mut removed_any = false;
+        {
+            let mut f_tbl = tx
+                .open_table(CLASSIC_FINDINGS_TABLE)
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let f_stale: Vec<[u8; 32]> = f_tbl
+                .iter()
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .filter_map(|res| {
+                    res.ok().and_then(|(k, _)| {
+                        let kv = *k.value();
+                        if keep_set.contains(&kv) {
+                            None
+                        } else {
+                            Some(kv)
+                        }
+                    })
+                })
+                .collect();
+            for sk in f_stale {
+                removed_any = true;
+                let _ = f_tbl.remove(&sk);
+            }
+
+            let mut b_tbl = tx
+                .open_table(CLASSIC_SUMMARY_BUNDLES_TABLE)
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let b_stale: Vec<[u8; 32]> = b_tbl
+                .iter()
+                .map_err(|e| StoreError::Backend(e.to_string()))?
+                .filter_map(|res| {
+                    res.ok().and_then(|(k, _)| {
+                        let kv = *k.value();
+                        if keep_set.contains(&kv) {
+                            None
+                        } else {
+                            Some(kv)
+                        }
+                    })
+                })
+                .collect();
+            for sk in b_stale {
+                removed_any = true;
+                let _ = b_tbl.remove(&sk);
+            }
+        }
+        tx.commit()
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        Ok(removed_any)
     }
 }

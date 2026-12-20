@@ -24,19 +24,34 @@ pub enum CWE {
     CWE79,
     CWE89,
     CWE90,
+    CWE94,
     CWE113,
+    CWE117,
+    CWE208,
+    CWE209,
+    CWE295,
     CWE327,
     CWE328,
+    CWE329,
     CWE330,
     CWE338,
+    CWE347,
+    CWE362,
+    CWE377,
     CWE400,
+    CWE470,
     CWE501,
     CWE502,
+    CWE532,
     CWE601,
+    CWE611,
     CWE614,
     CWE643,
+    CWE755,
     CWE798,
+    CWE915,
     CWE918,
+    CWE943,
 }
 
 // ─── TaintState ──────────────────────────────────────────────────────────────
@@ -87,6 +102,7 @@ pub fn contains_source_expression(raw: &str, file_path: Option<&str>) -> bool {
     if r.contains("request.args")
         || r.contains("request.form")
         || r.contains("request.data")
+        || r.contains("request.stream")
         || r.contains("request.json")
         || r.contains("request.values")
         || r.contains("request.files")
@@ -173,12 +189,222 @@ pub fn get_word_tokens(s: &str) -> Vec<String> {
     tokens
 }
 
-/// Helper to extract clean parameter name by stripping type annotations and defaults.
+/// Returns true if a callee represents a Python HTTP response constructor capable of HTML output.
+pub fn is_python_html_response_callee(callee: &str) -> bool {
+    let c = callee.trim().to_ascii_lowercase();
+    matches!(
+        c.as_str(),
+        "response"
+            | "flask.response"
+            | "werkzeug.wrappers.response"
+            | "make_response"
+            | "flask.make_response"
+            | "httpresponse"
+            | "django.http.httpresponse"
+            | "htmlresponse"
+            | "fastapi.responses.htmlresponse"
+            | "starlette.responses.htmlresponse"
+    )
+}
+
+/// Returns true if an expression strips both CR (`\r`) and LF (`\n`), neutralizing CRLF injection (`CWE-113` / `CWE-117`).
+pub fn is_crlf_sanitized_expr(raw: &str) -> bool {
+    let low = raw.to_ascii_lowercase();
+    let has_replace_cr_and_lf = (low.contains(".replace(") || low.contains(".replaceall("))
+        && ((low.contains("\\r") && low.contains("\\n"))
+            || (low.contains("\r") && low.contains("\n")));
+    let has_regex_crlf = (low.contains(".replaceall(") || low.contains("re.sub("))
+        && (low.contains("[\\r\\n]")
+            || low.contains("[\\\\r\\\\n]")
+            || low.contains("[\\n\\r]")
+            || low.contains("\\\\r|\\\\n")
+            || low.contains("\\r|\\n"));
+    has_replace_cr_and_lf || has_regex_crlf
+}
+
+/// Returns true if a callee is a Python logging method (`logging.*`, `logger.*`, `app.logger.*`).
+pub fn is_python_logging_callee(callee: &str) -> bool {
+    let c = callee.trim().to_ascii_lowercase();
+    let method = c.rsplit('.').next().unwrap_or("");
+    let is_log_method = matches!(
+        method,
+        "debug" | "info" | "warning" | "warn" | "error" | "critical" | "exception" | "log"
+    );
+    if !is_log_method {
+        return false;
+    }
+    c.starts_with("logging.")
+        || c.starts_with("logger.")
+        || c.ends_with(".logger.debug")
+        || c.ends_with(".logger.info")
+        || c.ends_with(".logger.warning")
+        || c.ends_with(".logger.warn")
+        || c.ends_with(".logger.error")
+        || c.ends_with(".logger.critical")
+        || c.ends_with(".logger.exception")
+        || c.ends_with(".logger.log")
+}
+
+/// Returns true if an identifier, query key, or format label denotes a sensitive credential/secret.
+pub fn is_sensitive_credential_name(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("password_hash")
+        || lower.contains("hashed_password")
+        || lower.contains("password_len")
+        || lower.contains("token_count")
+        || lower.contains("secret_len")
+    {
+        return false;
+    }
+    let tokens = get_word_tokens(&lower);
+    let mut expanded: Vec<String> = Vec::with_capacity(tokens.len() * 2);
+    for tok in &tokens {
+        expanded.push(tok.clone());
+        if tok.contains('_') {
+            for part in tok.split('_').filter(|p| !p.is_empty()) {
+                expanded.push(part.to_string());
+            }
+        }
+    }
+    expanded.iter().any(|tok| {
+        matches!(
+            tok.as_str(),
+            "password"
+                | "passwd"
+                | "pwd"
+                | "passphrase"
+                | "secret"
+                | "secrets"
+                | "api_key"
+                | "apikey"
+                | "token"
+                | "tokens"
+                | "access_token"
+                | "auth_token"
+                | "refresh_token"
+                | "client_secret"
+                | "private_key"
+                | "secret_key"
+                | "auth_key"
+                | "bearer"
+                | "ssn"
+                | "credit_card"
+                | "cvv"
+                | "pin_code"
+                | "authorization"
+        )
+    })
+}
+
+/// Returns true if an expression safely hashes, masks, or summarizes a value instead of leaking raw content.
+pub fn is_redacted_or_hashed_expr(raw: &str) -> bool {
+    let r = raw.to_ascii_lowercase();
+    r.starts_with("len(")
+        || r.starts_with("bool(")
+        || r.contains("sha256")
+        || r.contains("sha512")
+        || r.contains("sha3_")
+        || r.contains("bcrypt")
+        || r.contains("argon2")
+        || r.contains("pbkdf2")
+        || r.contains("scrypt")
+        || r.contains("redact(")
+        || r.contains("mask(")
+        || r.contains("obfuscate(")
+}
+
+/// Returns true if a function parameter carries an explicit web-input annotation/default
+/// (Spring `@RequestParam`/`@PathVariable`/`@RequestBody`/`@RequestHeader`/`@CookieValue`,
+/// JAX-RS `@QueryParam`/`@PathParam`/`@HeaderParam`/`@CookieParam`/`@FormParam`,
+/// FastAPI `Query(...)`/`Path(...)`/`Body(...)`/`Header(...)`/`Cookie(...)`).
+pub fn is_annotated_web_param(param: &str) -> bool {
+    let p = param.to_ascii_lowercase();
+    p.contains("@requestparam")
+        || p.contains("@pathvariable")
+        || p.contains("@requestbody")
+        || p.contains("@requestheader")
+        || p.contains("@cookievalue")
+        || p.contains("@matrixvariable")
+        || p.contains("@queryparam")
+        || p.contains("@pathparam")
+        || p.contains("@headerparam")
+        || p.contains("@cookieparam")
+        || p.contains("@formparam")
+        || p.contains("=query(")
+        || p.contains("= query(")
+        || p.contains("=path(")
+        || p.contains("= path(")
+        || p.contains("=body(")
+        || p.contains("= body(")
+        || p.contains("=header(")
+        || p.contains("= header(")
+        || p.contains("=cookie(")
+        || p.contains("= cookie(")
+        || p.contains("=form(")
+        || p.contains("= form(")
+}
+
+/// Returns true if a `yaml.load*` call uses a safe Loader (`SafeLoader` / `CSafeLoader` / `safe_load`).
+pub fn is_yaml_safe_loader_call(callee: &str, raw: &str) -> bool {
+    let c = callee.trim().to_ascii_lowercase();
+    let r = raw.to_ascii_lowercase();
+    if (c == "safe_load"
+        || c.ends_with(".safe_load")
+        || c == "safe_load_all"
+        || c.ends_with(".safe_load_all"))
+        && !c.contains("unsafe_load")
+    {
+        return true;
+    }
+    if c.contains("yaml.load") && !r.contains("unsafeloader") && !c.contains("unsafe_load") {
+        return r.contains("=yaml.safeloader")
+            || r.contains("= yaml.safeloader")
+            || r.contains("=safeloader")
+            || r.contains("= safeloader")
+            || r.contains("csafeloader")
+            || r.contains("basesafeloader");
+    }
+    false
+}
+
+/// Helper to extract clean parameter name by stripping type annotations and defaults
+/// (respecting parentheses/angle-brackets so `@RequestParam(name = "id") String id` -> `"id"`).
 pub fn clean_parameter_name(param: &str) -> String {
-    let base = if let Some(idx) = param.find(':').or_else(|| param.find('=')) {
-        &param[..idx]
-    } else {
-        param
+    let mut split_idx: Option<usize> = None;
+    let mut paren_depth: usize = 0;
+    let mut angle_depth: usize = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    for (idx, ch) in param.char_indices() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '(' | '[' => paren_depth += 1,
+            ')' | ']' => paren_depth = paren_depth.saturating_sub(1),
+            '<' => angle_depth += 1,
+            '>' => angle_depth = angle_depth.saturating_sub(1),
+            ':' | '=' if paren_depth == 0 && angle_depth == 0 => {
+                split_idx = Some(idx);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let base = match split_idx {
+        Some(idx) => &param[..idx],
+        None => param,
     };
     let last = base.split_whitespace().last().unwrap_or(base);
     last.replace("[]", "")
@@ -187,6 +413,258 @@ pub fn clean_parameter_name(param: &str) -> String {
 }
 
 // ─── CWE heuristic mapping (shared between single-file and interproc engines) ─
+
+/// Returns true when the receiver of an `.exec(...)` call is clearly a non-command API
+/// (ORM/DB session, SQL connection, regex matcher, cache/store client, etc.) rather than
+/// an OS process/runtime executor.
+pub fn is_non_command_exec_receiver(callee: &str) -> bool {
+    let c = callee.trim().to_ascii_lowercase();
+    let Some((recv_chain, meth)) = c.rsplit_once('.') else {
+        return false;
+    };
+    if meth != "exec" && meth != "exec_driver_sql" {
+        return false;
+    }
+    let recv = recv_chain.rsplit('.').next().unwrap_or(recv_chain).trim();
+    matches!(
+        recv,
+        "session"
+            | "db"
+            | "db_session"
+            | "dbsession"
+            | "async_session"
+            | "asyncsession"
+            | "sql_session"
+            | "sqlsession"
+            | "conn"
+            | "connection"
+            | "cursor"
+            | "tx"
+            | "trx"
+            | "transaction"
+            | "sql"
+            | "sqlalchemy"
+            | "sqlmodel"
+            | "engine"
+            | "orm"
+            | "repo"
+            | "repository"
+            | "dao"
+            | "em"
+            | "entitymanager"
+            | "entity_manager"
+            | "regex"
+            | "regexp"
+            | "re"
+            | "pattern"
+            | "matcher"
+            | "redis"
+            | "mongo"
+            | "collection"
+            | "table"
+            | "pool"
+            | "store"
+            | "cache"
+            | "driver"
+            | "adapter"
+            | "pipeline"
+            | "pipe"
+            | "multi"
+            | "batch"
+            | "stmt"
+            | "statement"
+    ) || recv.ends_with("_session")
+        || recv.ends_with("session")
+        || recv.ends_with("_conn")
+        || recv.ends_with("connection")
+        || recv.ends_with("cursor")
+        || recv.ends_with("engine")
+        || recv.ends_with("regex")
+        || recv.ends_with("regexp")
+}
+
+/// Returns true if `callee` represents an OS command / dynamic code execution sink (CWE-78),
+/// excluding database/ORM `session.exec(...)`, regex `.exec(...)`, and similar non-process receivers.
+pub fn is_command_exec_callee(callee: &str, file_path: &str) -> bool {
+    let c = callee.trim().to_ascii_lowercase();
+    let fp = file_path.to_ascii_lowercase();
+    if is_non_command_exec_receiver(&c) {
+        return false;
+    }
+    if c.contains("popen")
+        || c.contains("subprocess.")
+        || c.contains("create_subprocess_shell")
+        || c.contains("os.system")
+        || c.contains("runtime.exec")
+        || c.contains("getruntime().exec")
+        || c.contains("processbuilder")
+        || c.contains("batchprocess")
+        || c.contains("commands.get")
+        || c.contains("child_process.exec")
+        || c.starts_with("os.exec")
+        || c.contains(".os.exec")
+        || c.contains("utils.commandoutput")
+        || c.ends_with(".commandoutput")
+        || c == "commandoutput"
+        || c == "system"
+        || c.ends_with(".system")
+        || c.contains("spawn")
+    {
+        return true;
+    }
+    if c.ends_with(".exec") {
+        let recv = c
+            .rsplit_once('.')
+            .map(|(r, _)| r.rsplit('.').next().unwrap_or(r).trim())
+            .unwrap_or("");
+        if fp.ends_with(".py") {
+            return matches!(
+                recv,
+                "os" | "subprocess" | "child_process" | "runtime" | "proc" | "sh" | "shell"
+            );
+        }
+        return !recv.is_empty();
+    }
+    false
+}
+
+/// Returns true if a Java `ProcessBuilder(...)` constructor call uses a literal
+/// non-shell executable argv list (no `sh -c`, `bash -c`, `cmd /c`, or `powershell -Command`),
+/// so arguments are passed directly without shell metacharacter interpretation.
+pub fn is_safe_process_builder_argv(raw: &str) -> bool {
+    let low = raw.to_ascii_lowercase();
+    let Some(pb_idx) = low.find("processbuilder") else {
+        return false;
+    };
+    let after_pb = &raw[pb_idx + "processbuilder".len()..];
+    let Some(open) = after_pb.find('(') else {
+        return false;
+    };
+    let mut depth = 0i32;
+    let mut close_opt = None;
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in after_pb[open..].char_indices() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close_opt = Some(open + idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close_opt else {
+        return false;
+    };
+    let inner = after_pb[open + 1..close].trim();
+    if inner.is_empty() {
+        return false;
+    }
+    // Split top-level args
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut d = 0i32;
+    let mut iq: Option<char> = None;
+    let mut esc = false;
+    for ch in inner.chars() {
+        if let Some(q) = iq {
+            cur.push(ch);
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == q {
+                iq = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                iq = Some(ch);
+                cur.push(ch);
+            }
+            '(' | '[' | '{' => {
+                d += 1;
+                cur.push(ch);
+            }
+            ')' | ']' | '}' => {
+                d -= 1;
+                cur.push(ch);
+            }
+            ',' if d == 0 => {
+                args.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() {
+        args.push(cur.trim().to_string());
+    }
+    if args.len() < 2 {
+        return false;
+    }
+    let a0 = args[0].trim();
+    if !(a0.starts_with('"') && a0.ends_with('"') && a0.len() >= 2) {
+        return false;
+    }
+    let exe_raw = a0[1..a0.len() - 1].trim().to_ascii_lowercase();
+    let exe_base = exe_raw.rsplit(['/', '\\']).next().unwrap_or(&exe_raw);
+    if matches!(
+        exe_base,
+        "sh" | "bash" | "zsh" | "dash" | "csh" | "ksh" | "cmd" | "cmd.exe" | "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
+    ) {
+        return false;
+    }
+    // Reject explicit shell-command flags anywhere in argv
+    if args.iter().skip(1).any(|a| {
+        let t = a.trim().to_ascii_lowercase();
+        matches!(t.as_str(), "\"-c\"" | "\"/c\"" | "\"-command\"" | "\"-encodedcommand\"")
+    }) {
+        return false;
+    }
+    true
+}
+
+/// Returns true if a call's raw argument text represents a parameterized ORM query builder
+/// (`select(...)`, `delete(...)`, `update(...)`, `insert(...)`) rather than raw SQL (`text(...)`).
+pub fn is_orm_builder_sql_arg(raw_arg: &str) -> bool {
+    let a = raw_arg.trim();
+    if a.is_empty() {
+        return false;
+    }
+    let al = a.to_ascii_lowercase();
+    if al.contains("text(") || al.contains("rawsql(") || al.contains("literal_column(") {
+        return false;
+    }
+    al.starts_with("select(")
+        || al.starts_with("delete(")
+        || al.starts_with("update(")
+        || al.starts_with("insert(")
+        || al.starts_with("sqlalchemy.select(")
+        || al.starts_with("sqlalchemy.delete(")
+        || al.starts_with("sqlalchemy.update(")
+        || al.starts_with("sqlalchemy.insert(")
+        || al.starts_with("sqlmodel.select(")
+        || al.starts_with("sqlmodel.delete(")
+        || al.starts_with("sqlmodel.update(")
+        || al.starts_with("sqlmodel.insert(")
+}
 
 pub fn map_sink_to_cwe_heuristic(callee: &str, file_path: Option<&str>) -> Option<CWE> {
     let c = callee.to_lowercase();
@@ -231,14 +709,114 @@ pub fn map_sink_to_cwe_heuristic(callee: &str, file_path: Option<&str>) -> Optio
         }
     }
 
-    // SQL (CWE-89)
-    if c.contains("execute")
+    // LDAP / JNDI injection (CWE-90)
+    if c.contains("dircontext.search")
+        || c.contains("ldapcontext.search")
+        || c.contains("dircontext.lookup")
+        || c.contains("initialcontext.lookup")
+        || c.contains("context.lookup")
+        || c.contains("ldapmanager")
+    {
+        return Some(CWE::CWE90);
+    }
+
+    // XPath injection (CWE-643)
+    if c == "xpath"
+        || c.ends_with(".xpath")
+        || c.contains("xpath.evaluate")
+        || c.contains("xpath.compile")
+        || c.contains("newxpath().evaluate")
+        || c.contains("newxpath().compile")
+        || c.contains("xpathexpression")
+    {
+        return Some(CWE::CWE643);
+    }
+
+    // SSTI / Template Injection (CWE-94)
+    if c == "template"
+        || c == "jinja2.template"
+        || c.ends_with(".jinja2.template")
+        || c == "freemarker.template.template"
+    {
+        return Some(CWE::CWE94);
+    }
+
+    // NoSQL / MongoDB operator & $where injection (CWE-943)
+    if c == "filters.where"
+        || c.ends_with(".filters.where")
+        || c == "document.parse"
+        || c.ends_with(".document.parse")
+        || c == "basicdbobject.parse"
+        || c.ends_with(".basicdbobject.parse")
+        || c == "mongotemplate.find"
+        || c.ends_with(".mongotemplate.find")
+        || c == "mongotemplate.findone"
+        || c.ends_with(".mongotemplate.findone")
+        || c == "mongotemplate.findallandremove"
+        || c.ends_with(".mongotemplate.findallandremove")
+        || c == "mongotemplate.count"
+        || c.ends_with(".mongotemplate.count")
+        || c == "mongotemplate.exists"
+        || c.ends_with(".mongotemplate.exists")
+        || c == "mongotemplate.remove"
+        || c.ends_with(".mongotemplate.remove")
+    {
+        return Some(CWE::CWE943);
+    }
+
+    // Unsafe reflection / untrusted class loading (CWE-470)
+    if c == "class.forname" || c.ends_with(".class.forname") {
+        return Some(CWE::CWE470);
+    }
+
+    // ReDoS / user-controlled regex compilation (CWE-400)
+    if c == "re.compile"
+        || c == "regex.compile"
+        || c == "pattern.compile"
+        || c.ends_with(".pattern.compile")
+    {
+        return Some(CWE::CWE400);
+    }
+
+    let is_non_sql_exec_receiver = c.ends_with(".execute") && {
+        let recv = c.strip_suffix(".execute").unwrap_or("");
+        fp.ends_with(".java")
+            && (recv.contains("command")
+                || recv.contains("shell")
+                || recv.contains("runner")
+                || recv.contains("executor")
+                || recv.contains("process")
+                || recv.contains("task")
+                || recv == "exec"
+                || recv.ends_with(".exec"))
+            && !recv.contains("sql")
+            && !recv.contains("stmt")
+            && !recv.contains("statement")
+            && !recv.contains("jdbc")
+            && !recv.contains("conn")
+            && !recv.contains("db")
+    };
+
+    // SQL (CWE-89) — avoid substring matches like `execute_llm_tool_call`
+    if c == "execute"
+        || (c.ends_with(".execute") && !is_non_sql_exec_receiver)
+        || c == "executemany"
+        || c.ends_with(".executemany")
+        || c == "executescript"
+        || c.ends_with(".executescript")
         || c.contains("executequery")
         || c.contains("executeupdate")
+        || c.contains("executebatch")
+        || c.contains("executelargeupdate")
         || c.contains("preparestatement")
+        || (c.contains("preparedstatement") && !c.contains(".set"))
         || c.contains("createnativequery")
+        || c == "createquery"
+        || c.ends_with(".createquery")
+        || c.contains("createsqlquery")
         || c.contains("rawsql")
         || c.contains("raw_sql")
+        || c.contains("nativequery")
         || (c == "raw")
         || (c == "extra")
         || (c == "query")
@@ -248,16 +826,21 @@ pub fn map_sink_to_cwe_heuristic(callee: &str, file_path: Option<&str>) -> Optio
     }
 
     // Command injection (CWE-78)
-    if c.contains("popen")
-        || c.contains("subprocess")
-        || c.contains("os.system")
-        || c.contains("runtime.exec")
-        || c.contains("processbuilder")
-        || c.contains("batchprocess")
-        || c.contains("runtime")
-        || (c.contains("exec") && !c.contains("execute"))
-    {
+    if is_command_exec_callee(callee, &fp) {
         return Some(CWE::CWE78);
+    }
+
+    // Expression / Code Injection (CWE-94) — execution sinks (not parse-only)
+    if (matches!(c.as_str(), "eval" | "builtins.eval" | "exec" | "builtins.exec") && fp.ends_with(".py"))
+        || c.contains("ognl.getvalue")
+        || c.contains("mvel.eval")
+        || c == "expression.getvalue"
+        || c.ends_with(".expression.getvalue")
+        || c == "expr.getvalue"
+        || c == "groovyshell.evaluate"
+        || c.ends_with(".groovyshell.evaluate")
+    {
+        return Some(CWE::CWE94);
     }
 
     // SSRF (CWE-918)
@@ -266,6 +849,17 @@ pub fn map_sink_to_cwe_heuristic(callee: &str, file_path: Option<&str>) -> Optio
     if c.contains("urlopen")
         || c.contains("requests.get")
         || c.contains("requests.post")
+        || c.contains("requests.put")
+        || c.contains("requests.delete")
+        || c.contains("requests.patch")
+        || c.contains("requests.head")
+        || c.contains("requests.request")
+        || c.contains("resttemplate.getforobject")
+        || c.contains("resttemplate.getforentity")
+        || c.contains("resttemplate.postforobject")
+        || c.contains("resttemplate.postforentity")
+        || c.contains("resttemplate.exchange")
+        || c.contains("resttemplate.execute")
         || c.contains("urllib")
         || c.contains("aiohttp.")
         || c.contains("httpx.")
@@ -292,43 +886,123 @@ pub fn map_sink_to_cwe_heuristic(callee: &str, file_path: Option<&str>) -> Optio
     // Path traversal (CWE-22)
     // shutil operations (copy, move, copytree, rmtree) act on file system paths and are path-traversal sinks.
     // os.path.join / os.makedirs / os.rename also operate on user-controlled paths.
-    if c.contains("open") || c.contains("fileinputstream") || c.contains("fileoutputstream")
-        || c.contains("filechannel") || c == "new file" || c.contains("paths.get")
-        || c.contains("send_file") || c.contains("send_from_directory")
-        || c.contains("api_client") || c.contains("test_client") || c.contains("testclient")
-        || c.contains("shutil.copy") || c.contains("shutil.move") || c.contains("shutil.rmtree")
-        || c.contains("shutil.copytree") || c.contains("shutil.copy2")
-        || (c == "shutil" && !c.contains("move"))   // bare shutil receiver taint
-        || c.contains("os.path.join") || c.contains("os.makedirs") || c.contains("os.rename")
-        || c.contains("os.remove") || c.contains("os.unlink")
-        || c == "exists" || c == "read_text" || c == "read_bytes"
-        || c == "write_text" || c == "write_bytes" || c == "is_file" || c == "is_dir"
+    if c == "open"
+        || c.ends_with(".open")
+        || c == "io.open"
+        || c == "codecs.open"
+        || c.contains("fileinputstream")
+        || c.contains("fileoutputstream")
+        || c.contains("filechannel")
+        || c.contains("files.readallbytes")
+        || c.contains("files.readstring")
+        || c.contains("files.readalllines")
+        || c.contains("files.lines")
+        || c.contains("files.write")
+        || c.contains("files.writestring")
+        || c.contains("files.newinputstream")
+        || c.contains("files.newoutputstream")
+        || c.contains("files.newbufferedreader")
+        || c.contains("files.newbufferedwriter")
+        || c.contains("files.copy")
+        || c.contains("files.move")
+        || c.contains("files.delete")
+        || c == "new file"
+        || c.contains("send_file")
+        || c.contains("send_from_directory")
+        || c.contains("api_client")
+        || c.contains("test_client")
+        || c.contains("testclient")
+        || c.contains("shutil.copy")
+        || c.contains("shutil.move")
+        || c.contains("shutil.rmtree")
+        || c.contains("shutil.copytree")
+        || c.contains("shutil.copy2")
+        || (c == "shutil" && !c.contains("move")) // bare shutil receiver taint
+        || c.contains("os.path.join")
+        || c.contains("os.makedirs")
+        || c.contains("os.rename")
+        || c.contains("os.remove")
+        || c.contains("os.unlink")
+        || c == "exists"
+        || c == "file.exists"
+        || c == "java.io.file.exists"
+        || c == "file.isfile"
+        || c == "java.io.file.isfile"
+        || c == "file.isdirectory"
+        || c == "java.io.file.isdirectory"
+        || c == "file.delete"
+        || c == "java.io.file.delete"
+        || c == "file.mkdir"
+        || c == "java.io.file.mkdir"
+        || c == "file.mkdirs"
+        || c == "java.io.file.mkdirs"
+        || c == "file.createnewfile"
+        || c == "java.io.file.createnewfile"
+        || c == "read_text"
+        || c.ends_with(".read_text")
+        || c == "read_bytes"
+        || c.ends_with(".read_bytes")
+        || c == "write_text"
+        || c.ends_with(".write_text")
+        || c == "write_bytes"
+        || c.ends_with(".write_bytes")
+        || c == "is_file"
+        || c == "is_dir"
         || c.contains("os.path.exists")
     {
         return Some(CWE::CWE22);
     }
 
-    // XSS / HTML injection (CWE-79)
-    if (c.contains("write")
-        || c.contains("print")
-        || c.contains("println")
-        || c.contains("render_template_string")
+    // XSS / HTML injection (CWE-79): exact last-segment match prevents substring FPs
+    // such as `printStackTrace`, `myprintStackTrace`, `blueprint`, or `fingerprint`.
+    const XSS_OUTPUT_NAMES: &[&str] = &[
+        "print",
+        "println",
+        "printf",
+        "write",
+        "writeln",
+        "render_template_string",
+    ];
+    let last_seg = c.rsplit(|ch| ch == '.' || ch == ':').next().unwrap_or(&c);
+    if (XSS_OUTPUT_NAMES.contains(&last_seg)
         || c.contains("response.write")
         || c.contains("out.print")
-        || c.contains("getwriter")
-        || c.contains("badsink")
-        || c.contains("dangerous_sink"))
+        || c.contains("getwriter"))
         && !c.contains("system.out")
         && !c.contains("system.err")
     {
         return Some(CWE::CWE79);
     }
 
+    if fp.ends_with(".py")
+        && (is_python_html_response_callee(&c)
+            || c == "jinja2.template"
+            || c.ends_with(".from_string")
+            || c == "from_string")
+    {
+        return Some(CWE::CWE79);
+    }
+
+    // Python open redirect (CWE-601)
+    if fp.ends_with(".py")
+        && (c == "redirect"
+            || c == "flask.redirect"
+            || c == "django.shortcuts.redirect"
+            || c == "httpresponseredirect"
+            || c == "django.http.httpresponseredirect")
+    {
+        return Some(CWE::CWE601);
+    }
+
+    // Open Redirect (CWE-601)
+    if c.contains("sendredirect") {
+        return Some(CWE::CWE601);
+    }
+
     // HTTP response splitting (CWE-113)
     // Note: addCookie is CWE-614 (insecure cookie), not CWE-113 (header injection).
     if c.contains("setheader")
         || c.contains("addheader")
-        || c.contains("sendredirect")
         || c.contains("setcontenttype")
     {
         return Some(CWE::CWE113);
@@ -1221,19 +1895,26 @@ impl TaintEngine {
                 return Some(state);
             }
         }
-        if contains_source_expression(&node.raw, self.file_path.as_deref())
-            || self
-                .model_registry
-                .as_ref()
-                .map(|r| {
-                    let lang = self.language.as_deref().unwrap_or("java");
-                    r.match_source(&node.raw, lang)
-                        || match &node.kind {
-                            NormalizedKind::Call { callee, .. } => r.match_source(callee, lang),
-                            _ => false,
-                        }
-                })
-                .unwrap_or(false)
+        let is_sanitizer_override = match &node.kind {
+            NormalizedKind::Call { callee, .. } => {
+                Self::is_sanitizer_call(callee) || is_yaml_safe_loader_call(callee, &node.raw)
+            }
+            _ => false,
+        };
+        if !is_sanitizer_override
+            && (contains_source_expression(&node.raw, self.file_path.as_deref())
+                || self
+                    .model_registry
+                    .as_ref()
+                    .map(|r| {
+                        let lang = self.language.as_deref().unwrap_or("java");
+                        r.match_source(&node.raw, lang)
+                            || match &node.kind {
+                                NormalizedKind::Call { callee, .. } => r.match_source(callee, lang),
+                                _ => false,
+                            }
+                    })
+                    .unwrap_or(false))
         {
             return Some(TaintState {
                 tainted: true,
@@ -1425,16 +2106,27 @@ impl TaintEngine {
                 }
 
                 // 4. Fallback for unmodeled calls: check if any argument is tainted
+                let san_override = if Self::is_sanitizer_call(callee) {
+                    Some(get_sanitized_cwes_for_callee(callee))
+                } else {
+                    None
+                };
                 for arg in arguments {
-                    if let Some(state) = self.evaluate_taint_state_recursive(arg, depth + 1) {
+                    if let Some(mut state) = self.evaluate_taint_state_recursive(arg, depth + 1) {
                         if state.tainted {
+                            if let Some(cwes) = &san_override {
+                                state.sanitized_for.extend(cwes.iter().copied());
+                            }
                             return Some(state);
                         }
                     }
                 }
                 // Check callee itself
-                if let Some(state) = self.is_symbol_tainted(callee) {
+                if let Some(mut state) = self.is_symbol_tainted(callee) {
                     if state.tainted {
+                        if let Some(cwes) = &san_override {
+                            state.sanitized_for.extend(cwes.iter().copied());
+                        }
                         return Some(state);
                     }
                 }
@@ -1475,6 +2167,41 @@ impl TaintEngine {
         }
     }
 
+    pub fn is_numeric_or_bool_conversion_callee(callee: &str) -> bool {
+        let c = callee.trim().to_ascii_lowercase();
+        let head = c.split('(').next().unwrap_or(&c).trim();
+        matches!(
+            head,
+            "int"
+                | "builtins.int"
+                | "float"
+                | "builtins.float"
+                | "bool"
+                | "builtins.bool"
+                | "integer.parseint"
+                | "java.lang.integer.parseint"
+                | "integer.valueof"
+                | "long.parselong"
+                | "java.lang.long.parselong"
+                | "long.valueof"
+                | "double.parsedouble"
+                | "double.valueof"
+                | "short.parseshort"
+                | "byte.parsebyte"
+                | "boolean.parseboolean"
+        )
+    }
+
+    pub fn is_path_basename_sanitizer(callee: &str) -> bool {
+        let c = callee.trim().to_ascii_lowercase();
+        c == "basename"
+            || c.ends_with(".basename")
+            || c.contains("secure_filename")
+            || c == "getfilename"
+            || c.ends_with(".getfilename")
+            || c.contains(".getfilename(")
+    }
+
     fn is_sanitizer_call(callee: &str) -> bool {
         let c = callee.to_lowercase();
         c.contains("escape")
@@ -1488,8 +2215,11 @@ impl TaintEngine {
             || c.contains("parameterized")
             || c.contains("urlencode")
             || c.contains("base64")
+            || c.contains("shlex")
             || c.contains("check_ref_name")
             || c.contains("ref_name_valid")
+            || Self::is_numeric_or_bool_conversion_callee(callee)
+            || Self::is_path_basename_sanitizer(callee)
     }
 
     pub fn propagate_node(&mut self, node: &NormalizedNode) {
@@ -1576,7 +2306,11 @@ impl TaintEngine {
                             source_var: Some(rhs.raw.clone()),
                         });
 
-                    // Check sanitizer callee
+                    // Check sanitizer callee (built-in or CRLF newline neutralization for CWE-113/117)
+                    if is_crlf_sanitized_expr(&rhs.raw) {
+                        inherited_state.sanitized_for.insert(CWE::CWE113);
+                        inherited_state.sanitized_for.insert(CWE::CWE117);
+                    }
                     if let NormalizedKind::Call { callee, .. } = &rhs.kind {
                         if Self::is_sanitizer_call(callee) {
                             let sanitized_cwes = get_sanitized_cwes_for_callee(callee);
@@ -1902,7 +2636,6 @@ impl TaintEngine {
                     "fileoutputstream",
                     "filechannel",
                     "new file",
-                    "paths.get",
                     "path(",
                     "readobject",
                     "loads",
@@ -2126,13 +2859,42 @@ impl TaintEngine {
             NormalizedKind::Catch { body, .. } => {
                 self.propagate_node(body);
             }
-            NormalizedKind::FunctionDefinition { name, body, .. } => {
+            NormalizedKind::FunctionDefinition { name, params, body } => {
                 let clean_name = name.replace('"', "").replace('\'', "");
+                let mut saved_params: Vec<(String, Option<TaintState>)> = Vec::new();
+                for param in params {
+                    if is_annotated_web_param(param) {
+                        let pname = clean_parameter_name(param);
+                        if !pname.is_empty() {
+                            let st = TaintState {
+                                tainted: true,
+                                sanitized_for: HashSet::new(),
+                                external_sanitized_for: HashSet::new(),
+                                source_line: Some(node.span.start_line),
+                                source_var: Some(param.clone()),
+                            };
+                            saved_params.push((pname.clone(), self.tainted_symbols.get(&pname).cloned()));
+                            self.tainted_symbols.insert(pname.clone(), st.clone());
+                            self.tainted_symbols
+                                .insert(format!("{}::{}", clean_name.to_lowercase(), pname), st);
+                        }
+                    }
+                }
                 self.active_calls.push(clean_name);
                 for child in body {
                     self.propagate_node(child);
                 }
                 self.active_calls.pop();
+                for (pname, old) in saved_params {
+                    match old {
+                        Some(st) => {
+                            self.tainted_symbols.insert(pname, st);
+                        }
+                        None => {
+                            self.tainted_symbols.remove(&pname);
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -2167,9 +2929,30 @@ impl TaintEngine {
                 }
                 self.seed_sources(rhs);
             }
-            NormalizedKind::Block(children)
-            | NormalizedKind::FunctionDefinition { body: children, .. } => {
+            NormalizedKind::Block(children) => {
                 for child in children {
+                    self.seed_sources(child);
+                }
+            }
+            NormalizedKind::FunctionDefinition { params, body, .. } => {
+                for param in params {
+                    if is_annotated_web_param(param) {
+                        let name = clean_parameter_name(param);
+                        if !name.is_empty() {
+                            self.tainted_symbols.insert(
+                                name,
+                                TaintState {
+                                    tainted: true,
+                                    sanitized_for: HashSet::new(),
+                                    external_sanitized_for: HashSet::new(),
+                                    source_line: Some(node.span.start_line),
+                                    source_var: Some(param.clone()),
+                                },
+                            );
+                        }
+                    }
+                }
+                for child in body {
                     self.seed_sources(child);
                 }
             }
@@ -2267,7 +3050,7 @@ pub fn map_source_to_domain(source: &str) -> CweDomain {
     }
     if s.contains("cmd")
         || s.contains("command")
-        || (s.contains("exec") && !s.contains("execute"))
+        || (s.contains("exec") && !s.contains("execute") && !is_non_command_exec_receiver(&s))
         || s.contains("shell")
     {
         return CweDomain::Command;
@@ -2345,7 +3128,7 @@ pub fn get_sanitized_cwes_for_callee(callee: &str) -> Vec<CWE> {
     {
         result.push(CWE::CWE89);
     }
-    // Path normalization
+    // Path normalization / single-component basename extraction
     if c.contains("canonicalize")
         || c.contains("normalize")
         || c.contains("clean_path")
@@ -2355,8 +3138,31 @@ pub fn get_sanitized_cwes_for_callee(callee: &str) -> Vec<CWE> {
         || c.contains("verify_path")
         || c.contains("check_ref_name")
         || c.contains("ref_name_valid")
+        || TaintEngine::is_path_basename_sanitizer(callee)
     {
         result.push(CWE::CWE22);
+    }
+    // Numeric / boolean conversions cannot carry string injection payloads
+    if TaintEngine::is_numeric_or_bool_conversion_callee(callee) {
+        result.extend([
+            CWE::CWE89,
+            CWE::CWE78,
+            CWE::CWE79,
+            CWE::CWE22,
+            CWE::CWE90,
+            CWE::CWE94,
+            CWE::CWE113,
+            CWE::CWE643,
+            CWE::CWE918,
+            CWE::CWE601,
+        ]);
+    }
+    // LDAP filter / DN escaping (CWE-90)
+    if c.contains("escape_filter_chars")
+        || c.contains("escape_dn_chars")
+        || c.contains("encodeforldap")
+    {
+        result.push(CWE::CWE90);
     }
     // General sanitizers
     if c.contains("sanitize") || c.contains("clean") {
@@ -2451,6 +3257,12 @@ pub fn is_unsafe_deserialization_callee(callee: &str) -> bool {
     }
 
     let c_head = c.split('(').next().unwrap_or(&c).trim();
+    let tail_head = c.rsplit(')').next().unwrap_or(c_head).trim();
+    let tail_method = tail_head
+        .rsplit(|ch| ch == '.' || ch == ':' || ch == '/')
+        .next()
+        .unwrap_or(tail_head)
+        .trim();
     let method = c_head
         .rsplit(|ch| ch == '.' || ch == ':' || ch == '/')
         .next()
@@ -2494,22 +3306,23 @@ pub fn is_unsafe_deserialization_callee(callee: &str) -> bool {
         || c_head.contains("torch.load")
         || c_head.contains("numpy.load")
         || c_head.contains("objectinputstream")
+        || c_head.contains("xmldecoder")
         || c_head.contains(".from_yaml")
         || c_head.contains(".from_pickle")
+        || c_head.contains("dill.load")
+        || c_head.contains("cloudpickle.load")
         || c_head.contains("unpickle")
         || c_head.contains("unpickler")
         || c_head.contains("deserialize")
         || matches!(
             method,
-            "load"
-                | "loads"
+            "loads"
                 | "readobject"
                 | "readunshared"
-                | "readvalue"
-                | "readtree"
                 | "unsafe_load"
                 | "unpackb"
         )
+        || matches!(tail_method, "readobject" | "readunshared")
 }
 
 #[cfg(test)]

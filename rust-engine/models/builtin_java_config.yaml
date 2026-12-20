@@ -1,0 +1,64 @@
+pack: builtin-java-config
+version: 2
+
+ast_rules:
+  - id: java-print-stack-trace
+    lang: java
+    kind: call
+    callees: ["printStackTrace"]
+    cwe: "CWE-209"
+    severity: "MEDIUM"
+    message: "Exception stack trace written to a response/output writer instead of server-side logs."
+    arg_regex_any:
+      - '(?i)printStackTrace\s*\(\s*[^\s)]'
+    unless:
+      - scope: call
+        regex: '(?i)printStackTrace\s*\(\s*System\.(err|out)\b'
+
+  - id: java-empty-catch
+    lang: java
+    kind: except_handler
+    cwe: "CWE-390"
+    severity: "LOW"
+    message: "Broad exception handler silently swallows errors without logging, rethrowing, or recovery."
+    header_regex: '(?i)^catch\s*\(\s*(?:final\s+)?(?:java\.lang\.)?(?:Exception|Throwable|RuntimeException)\b'
+    body_empty_or_regex: '^$'
+
+  - id: java-spring-csrf-disable
+    lang: java
+    kind: chain
+    chain: ["csrf", "disable"]
+    cwe: "CWE-352"
+    severity: "HIGH"
+    message: "Spring Security configuration disables CSRF protection (.csrf().disable())."
+
+  - id: java-spring-permit-all
+    lang: java
+    kind: chain
+    chain: ["anyRequest", "permitAll"]
+    cwe: "CWE-862"
+    severity: "HIGH"
+    message: "Security filter chain permits all requests without authorization (.anyRequest().permitAll())."
+
+  - id: java-cross-origin-wildcard-creds
+    lang: java
+    kind: annotation
+    names: ["CrossOrigin"]
+    cwe: "CWE-942"
+    severity: "HIGH"
+    message: "@CrossOrigin allows wildcard origin '*' with credentials enabled."
+    arg_regex_all:
+      - '(?:origins|value)\s*=\s*"\*"'
+      - 'allowCredentials\s*=\s*"true"'
+
+  - id: java-posix-world-writable
+    lang: java
+    kind: call
+    callees: ["setPosixFilePermissions", "setFilePermissions", "setPermission", "chmod"]
+    cwe: "CWE-732"
+    severity: "HIGH"
+    message: "File permission call grants world-writable access; restrict others-write."
+    arg_regex_any:
+      - '["''][r-][w-][x-][r-][w-][x-][r-]w[x-]["'']'
+      - '(?i)(OTHERS_WRITE|S_IWOTH)'
+      - '(?i)chmod\s*\([^,]+,\s*0o?[0-7]*[2367]\s*[,)]'

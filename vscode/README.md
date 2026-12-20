@@ -29,7 +29,10 @@ By combining a lightning-fast Rust-compiled taint propagation engine with advanc
 ## Key Features
 
 - **⚡ Zero Configuration:** Work immediately after installation. No compiler setups, external Python/Rust runtimes, or execution scripts required.
-- **🧠 Persistent Incremental Semantic Intelligence (`v1.2.0`):** Combines interprocedural summary inference, receiver-field & aliased cross-argument Tier-1 slicing, guard bypass witnesses, and a local `redb` summary cache (`.taintflow/cache.redb`) — all **enabled by default** (`taintflow.intel.mode = "on"`, `mutationMode = "aliased"`).
+- **🧠 Unified Always-On Semantic Intelligence (`v1.3.0`):** Removed `--intel=off` — combines interprocedural summary inference, receiver-field & aliased cross-argument Tier-1 slicing, `GuardCollector` bypass witnesses, `FlowWitness` traces, and a local `redb` summary cache (`.taintflow/cache.redb`) **enabled by default** (`taintflow.intel.mode = "on"`, `mutationMode = "aliased"`; legacy `"off"` coerces to `"on"`).
+- **🧩 Algebraic & Hyper-Speed Engine (`v1.3.0`):** Combines a `128`-bit `RuleMask`, **128-bit `CharSetMask` ASCII abstract domain & regex compiler**, **demand-driven backward sparse refiner** (`confidence_tier`, `residual_danger_chars`, `refiner_status` proof certificates), YAML/JSON model packs (`.taintflow/models/*.{yaml,yml,json}` or `--models <path>`) with masked-text v2 `ast_rules`, **grammar-aware `tf-infer v2`** with **object hardening typestate** & **fluent builder propagation** (`--no-infer` / `--export-inferred <out.yaml>`), **`HostAllowlist` SSRF guard**, **`XMLInputFactory.newFactory` XXE checks**, **classic dedupe + `intel_owned_cwes`**, **import-scoped `tf-deps v3`** with **JVM bytecode operand-stack SSA** & **Global Dependency Atlas (`atlas.redb`)**, unified single-pass `redb` caching (`classic_findings_v2` + lazy `classic_summary_bundles_v2` + `fn_index` + `summaries`; `~1.55 s` cold / `~119 ms` warm wall, `79 ms` internal, `100%` cache hit rate, `0` write tx on 10k-line multi-file), `SymId(u32)`/`VarState` compact IR, function-level early cutoff, sound byte pre-filtering, lock-free `rayon` parallel parsing, and **`taintflow.draftModels`**.
+- **🚦 Enterprise CI/CD Interoperability:** Spec-compliant **SARIF 2.1.0** (`--format sarif` with `codeFlows` & `partialFingerprints`), line-shift-resilient **baseline diffing** (`--write-baseline` / `--baseline`), **inline suppressions** (`# taintflow: ignore[CWE-89]` / `// taintflow: ignore[CWE-89]`), **`.taintflowignore`** glob/prefix rules, **CI gating** (`--fail-on <critical|high|medium|low|none>`), and per-file BLAKE3 classic caching.
+- **✨ Flagship Editor UX:** Labeled clickable `DiagnosticRelatedInformation` taint traces (`Source:` / `Propagates via:` / `Sink:`), Quick-Fix actions to insert inline suppressions or open MITRE CWE guidance, and automated 4-target multi-OS release packaging (`.github/workflows/release.yml`).
 - **🚀 Resident Background Daemon:** Keeps `taintflow-cli daemon` warm in the background for sub-50ms incremental updates on save, with automatic CLI fallback.
 - **🔎 Knowledge-Gap Transparency:** Run `TaintFlow: Show Knowledge Gaps` (`taintflow.showKnowledgeGaps`) to inspect ranked unresolved API calls and AST constructs in a dedicated output channel.
 - **🔍 Real-Time Live Diagnostics:** Automatically scans files in the background on open, edit, save, and switch. Results appear instantly in the Problems panel with `[Intel · ...]` provenance badges and multi-hop trace details.
@@ -63,6 +66,16 @@ TaintFlow SAST detects high-precision control-flow and data-flow violations incl
 | **CWE-798** | Use of Hardcoded Credentials | **High** | Hardcoded API keys, passwords, and tokens. |
 | **CWE-918** | Server-Side Request Forgery (SSRF) | **High** | Untrusted input forms outbound HTTP connections. |
 
+Additional supported classes include `CWE-90` (LDAP), `CWE-94` (Code/Expression Injection), `CWE-117` (Log Forging), `CWE-208` (Timing-Unsafe Comparison), `CWE-329`, `CWE-330` (Weak PRNG), `CWE-347` (JWT Verification), `CWE-362` (TOCTOU/Concurrency), `CWE-400` (ReDoS), `CWE-532` (Sensitive Logging), `CWE-601` (Open Redirect), `CWE-611` (XXE), `CWE-614` (Insecure Cookie), `CWE-643` (XPath), `CWE-755` (Fail-Open Exceptions), and `CWE-943` (NoSQL Injection).
+
+### Verified Benchmarks (`v1.3.0`)
+
+- **Held-out 100-pattern suite (zero custom `--models`):** **`75/100 TP` (`74` exact CWE), `1/100 FP` (`98.7%` precision / `85.2%` F1), `10/10 tf-deps`** *(note: suite was re-run across iterations)*.
+- **120-scenario suite (`test_120_scenarios.js`):** **`99/100 TP (99.0%), 0/20 FP`** *(frozen binary misses `S012`: Python `try`/`except` `CWE-89` reassignment)*.
+- **10k-line multi-file (`stress_10k_v2`):** **`~1.55 s` cold / `~119 ms` warm wall (`79 ms` internal, `100%` cache hit rate, `0` write tx)**.
+- **OWASP BenchmarkJava 1.2** (`2,740` files, `10,071` functions): **85.09% TPR**, **78.80% F1**, **52.11% Youden**, `4.0 s` warm rescan (`100%` cache hit).
+- **Clean Production Repo (`fastapi/full-stack-fastapi-template`)**: **0 false positives**, `1` informational finding, `91 ms` cold / `4 ms` warm.
+
 ---
 
 ## Architecture
@@ -95,11 +108,11 @@ TaintFlow SAST detects high-precision control-flow and data-flow violations incl
 3. **Type & Save:** Begin writing or editing code. All engines (Classic + Semantic Intelligence + Persistent Daemon + Tier-1 Aliased Slicing) are **enabled by default**.
 4. **Inspect:** Inline decorations appear next to findings. Click **View Taint Trace** in the CodeLens, explore findings in the **TaintFlow Explorer** sidebar, or run **`TaintFlow: Show Knowledge Gaps`** to inspect unresolved calls.
 
-### Default Intelligence Settings (`v1.2.0`)
+### Default Intelligence Settings (`v1.3.0`)
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
-| `taintflow.intel.mode` | `"on"` | Union-merges summary-backed multi-hop findings & bypass witnesses (`"on"`, `"shadow"`, `"off"`). |
+| `taintflow.intel.mode` | `"on"` | Always-on semantic intelligence: union-merges summary-backed multi-hop findings & bypass witnesses (`"on"`, `"shadow"`; legacy `"off"` coerces to `"on"`). |
 | `taintflow.intel.mutationMode` | `"aliased"` | Tracks both `this`/`self` receiver mutations and cross-argument Tier-1 slicing (`"aliased"`, `"receiver"`). |
 | `taintflow.intel.usePersistentDaemon` | `true` | Keeps `taintflow-cli daemon` warm in the background for sub-50ms `did_save` incremental updates. |
 

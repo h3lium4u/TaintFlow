@@ -2,10 +2,69 @@
 //! 18-bit CWE `TaintMask` bitmask algebra, and deterministic BLAKE3 hashing.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 // ─── Compact u32 Indexed IDs ──────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SymId(pub u32);
+
+/// Fast O(1) string-to-`SymId(u32)` interner for hot-path variable/receiver/field indexing.
+#[derive(Debug, Clone, Default)]
+pub struct SymInterner {
+    map: HashMap<String, SymId>,
+    rev: Vec<String>,
+}
+
+impl SymInterner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            map: HashMap::with_capacity(cap),
+            rev: Vec::with_capacity(cap),
+        }
+    }
+
+    #[inline]
+    pub fn intern(&mut self, s: &str) -> SymId {
+        if let Some(&id) = self.map.get(s) {
+            return id;
+        }
+        let id = SymId(self.rev.len() as u32);
+        let owned = s.to_string();
+        self.rev.push(owned.clone());
+        self.map.insert(owned, id);
+        id
+    }
+
+    #[inline]
+    pub fn get(&self, s: &str) -> Option<SymId> {
+        self.map.get(s).copied()
+    }
+
+    #[inline]
+    pub fn resolve(&self, id: SymId) -> &str {
+        self.rev
+            .get(id.0 as usize)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.rev.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.rev.is_empty()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FnId(pub u32);
@@ -22,44 +81,51 @@ pub struct AccessPathId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EdgeId(pub u32);
 
-// ─── TaintMask (u32 bitmask aligned 1-to-1 with taint::CWE) ──────────────────
+// ─── TaintMask / RuleMask (u128 bitmask — up to 128 CWE / rule slots) ────────
 
-/// Number of CWE classes in `taint::CWE` (bits 0..18).
-pub const CWE_BIT_COUNT: u32 = 18;
-/// Mask with all 18 built-in CWE bits set.
-pub const ALL_CWE_BITS: u32 = (1u32 << CWE_BIT_COUNT) - 1;
+/// Total addressable CWE / rule bit slots in `TaintMask` / `RuleMask`.
+pub const CWE_BIT_COUNT: u32 = 128;
+/// Mask with all 128 rule bit slots set.
+pub const ALL_CWE_BITS: u128 = u128::MAX;
 
 /// Bitmask of taint classes carried along an access path or transformed by an edge.
 ///
-/// Bit positions 0..17 correspond 1-to-1 to the 18 variants of `taint::CWE`:
+/// Bit positions 0..31 correspond 1-to-1 to the 32 built-in variants of `taint::CWE`:
 /// 0: CWE22, 1: CWE78, 2: CWE79, 3: CWE89, 4: CWE90, 5: CWE113,
 /// 6: CWE327, 7: CWE328, 8: CWE330, 9: CWE338, 10: CWE400, 11: CWE501,
-/// 12: CWE502, 13: CWE601, 14: CWE614, 15: CWE643, 16: CWE798, 17: CWE918.
+/// 12: CWE502, 13: CWE601, 14: CWE614, 15: CWE643, 16: CWE798, 17: CWE918,
+/// 18: CWE532, 19: CWE94, 20: CWE755, 21: CWE329, 22: CWE347, 23: CWE362,
+/// 24: CWE943, 25: CWE611, 26: CWE208, 27: CWE117, 28: CWE470, 29: CWE295,
+/// 30: CWE377, 31: CWE915. Slots 32..127 are reserved for future CWEs / dynamic rules.
+#[repr(transparent)]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-pub struct TaintMask(pub u32);
+pub struct TaintMask(pub u128);
+
+/// Alias emphasizing the 128-bit rule/CWE slot capacity.
+pub type RuleMask = TaintMask;
 
 impl TaintMask {
     pub const EMPTY: Self = Self(0);
     pub const ALL: Self = Self(ALL_CWE_BITS);
 
     #[inline]
-    pub const fn from_raw(bits: u32) -> Self {
+    pub const fn from_raw(bits: u128) -> Self {
         Self(bits)
     }
 
     #[inline]
     pub const fn from_bit(bit_index: u32) -> Self {
-        if bit_index < 32 {
-            Self(1u32 << bit_index)
+        if bit_index < 128 {
+            Self(1u128 << bit_index)
         } else {
             Self(0)
         }
     }
 
     #[inline]
-    pub const fn bits(self) -> u32 {
+    pub const fn bits(self) -> u128 {
         self.0
     }
 
@@ -146,6 +212,10 @@ impl DeterministicHasher {
     }
 
     pub fn update_u64(&mut self, v: u64) {
+        self.inner.update(&v.to_le_bytes());
+    }
+
+    pub fn update_u128(&mut self, v: u128) {
         self.inner.update(&v.to_le_bytes());
     }
 
@@ -443,6 +513,38 @@ mod tests {
         let runtime = trie.intern_dotted("req.user.profile.email");
         assert!(runtime.truncated);
         assert_eq!(trie.format_path(runtime.id), "req.user.*");
+    }
+
+    #[test]
+    fn u128_rule_mask_supports_high_bits_without_overflow() {
+        let b40 = RuleMask::from_bit(40);
+        let b100 = RuleMask::from_bit(100);
+        let b127 = RuleMask::from_bit(127);
+        let b128 = RuleMask::from_bit(128);
+        assert!(b128.is_empty());
+        let combined = b40.union(b100).union(b127);
+        assert!(combined.contains_any(b40));
+        assert!(combined.contains_all(b40.union(b100)));
+        assert!(!combined.difference(b100).contains_any(b100));
+        assert!(combined.difference(b100).contains_any(b127));
+        assert_eq!(TaintMask::ALL.bits(), u128::MAX);
+        assert_eq!(combined.bits().to_le_bytes().len(), 16);
+        assert_eq!(RuleMask::from_raw(u128::from_le_bytes(combined.bits().to_le_bytes())), combined);
+    }
+
+    #[test]
+    fn sym_interner_dedups_and_resolves() {
+        let mut interner = SymInterner::new();
+        let a = interner.intern("req_body");
+        let b = interner.intern("cursor");
+        let a2 = interner.intern("req_body");
+        assert_eq!(a, a2);
+        assert_ne!(a, b);
+        assert_eq!(interner.len(), 2);
+        assert_eq!(interner.get("cursor"), Some(b));
+        assert_eq!(interner.get("missing"), None);
+        assert_eq!(interner.resolve(a), "req_body");
+        assert_eq!(interner.resolve(b), "cursor");
     }
 
     #[test]

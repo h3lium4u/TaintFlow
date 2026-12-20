@@ -10,5 +10,11 @@ bin/taintflow-cli-linux
 bin/taintflow-cli-macos
 client/src/**
 docs/**
+external_eval/**
+round2_benchmark/**
+adversarial_loop/**
+twin_suite/**
+*.stats
+output.txt
 node_modules/**
 tsconfig.json

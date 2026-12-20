@@ -87,7 +87,7 @@ class TaintFlowDaemonClient {
     private nextId = 1;
     private pending = new Map<number, DaemonPendingReq>();
     private workspacePath = '';
-    private intelMode = 'off';
+    private intelMode = 'on';
     private mutationMode = 'receiver';
 
     constructor(private readonly binaryPath: string) {}
@@ -301,8 +301,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.workspace.onDidSaveTextDocument(async doc => {
             if (
                 isSupportedLanguage(doc) &&
-                isPersistentDaemonEnabled() &&
-                getIntelMode() !== 'off'
+                isPersistentDaemonEnabled()
             ) {
                 await runDaemonDidSave(doc, context);
             }
@@ -428,6 +427,12 @@ export function activate(context: vscode.ExtensionContext): void {
         })
     );
 
+    context.subscriptions.push(
+        vscode.commands.registerCommand('taintflow.draftModels', async () => {
+            await draftModelsCommand(context);
+        })
+    );
+
     // Command: Rate extension — opens Open VSX review page at any time via Command Palette
     context.subscriptions.push(
         vscode.commands.registerCommand('taintflow.rateExtension', async () => {
@@ -491,7 +496,7 @@ function getCustomCliPath(): string {
 
 function getIntelMode(): string {
     const mode = vscode.workspace.getConfiguration('taintflow').get<string>('intel.mode', 'on').toLowerCase();
-    return mode === 'shadow' || mode === 'off' ? mode : 'on';
+    return mode === 'shadow' ? 'shadow' : 'on';
 }
 
 function getIntelMutationMode(): string {
@@ -504,11 +509,7 @@ function isPersistentDaemonEnabled(): boolean {
 }
 
 function getIntelCliArgsSuffix(): string {
-    const mode = getIntelMode();
-    if (mode === 'off') {
-        return '';
-    }
-    return ` --intel "${mode}" --mutation-mode "${getIntelMutationMode()}"`;
+    return ` --intel "${getIntelMode()}" --mutation-mode "${getIntelMutationMode()}"`;
 }
 
 function resolveBinaryPath(context: vscode.ExtensionContext): string {
@@ -533,7 +534,7 @@ async function ensureDaemonReady(
     context: vscode.ExtensionContext
 ): Promise<TaintFlowDaemonClient | undefined> {
     const mode = getIntelMode();
-    if (!isPersistentDaemonEnabled() || mode === 'off') {
+    if (!isPersistentDaemonEnabled()) {
         return undefined;
     }
     const binaryPath = resolveBinaryPath(context);
@@ -615,7 +616,7 @@ async function showKnowledgeGapsCommand(context: vscode.ExtensionContext): Promi
         const wsPath = folder.uri.fsPath;
         channel.appendLine(`=== Knowledge Gaps: ${wsPath} ===`);
         try {
-            if (isPersistentDaemonEnabled() && getIntelMode() !== 'off') {
+            if (isPersistentDaemonEnabled()) {
                 const client = await ensureDaemonReady(wsPath, context);
                 if (client) {
                     const res = await client.request('gaps');
@@ -642,6 +643,51 @@ async function showKnowledgeGapsCommand(context: vscode.ExtensionContext): Promi
                 resolve();
             });
         });
+    }
+}
+
+async function draftModelsCommand(context: vscode.ExtensionContext): Promise<void> {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders || folders.length === 0) {
+        vscode.window.showWarningMessage('TaintFlow: No workspace folder open.');
+        return;
+    }
+    const binaryPath = resolveBinaryPath(context);
+    if (!fs.existsSync(binaryPath)) {
+        vscode.window.showErrorMessage(`TaintFlow binary not found at ${binaryPath}`);
+        return;
+    }
+    const wsPath = folders[0].uri.fsPath;
+    const outPath = path.join(wsPath, '.taintflow', 'models', 'draft.yaml');
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
+    await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: 'TaintFlow: Drafting custom YAML models from knowledge gaps...',
+            cancellable: false
+        },
+        async () => {
+            await new Promise<void>((resolve) => {
+                cp.execFile(
+                    binaryPath,
+                    ['scan', wsPath, '--format', 'json', '--draft-models', outPath],
+                    { maxBuffer: 1024 * 1024 * 20 },
+                    (err, _stdout, stderr) => {
+                        if (err && !fs.existsSync(outPath)) {
+                            vscode.window.showErrorMessage(`TaintFlow draft-models failed: ${stderr || err.message}`);
+                        }
+                        resolve();
+                    }
+                );
+            });
+        }
+    );
+
+    if (fs.existsSync(outPath)) {
+        const doc = await vscode.workspace.openTextDocument(outPath);
+        await vscode.window.showTextDocument(doc);
+        vscode.window.showInformationMessage(`TaintFlow: Wrote candidate model pack to ${outPath}`);
     }
 }
 
@@ -1053,31 +1099,43 @@ function applyDiagnostics(
         diag.source = 'TaintFlow SAST';
         diag.code   = {
             value: finding.cwe,
-            target: vscode.Uri.parse(`https://cwe.mitre.org/data/definitions/${finding.cwe.replace('CWE-', '')}.html`)
+            target: vscode.Uri.parse(`https://cwe.mitre.org/data/definitions/${finding.cwe.replace(/^CWE-?/i, '')}.html`)
         };
 
         const related: vscode.DiagnosticRelatedInformation[] = [];
         if (finding.code_flow_path && finding.code_flow_path.length > 0) {
-            for (const step of finding.code_flow_path) {
+            const totalSteps = finding.code_flow_path.length;
+            for (let si = 0; si < totalSteps; si++) {
+                const step = finding.code_flow_path[si];
                 let stepUri = targetUri;
                 if (step.file_path && !step.file_path.includes('taintflow_temp_')) {
                     stepUri = vscode.Uri.file(step.file_path);
                 }
-                const stepLine = Math.max(0, step.line_number - 1);
+                const stepLine = Math.max(0, (step.line_number || 1) - 1);
                 const stepRange = new vscode.Range(stepLine, 0, stepLine, Number.MAX_SAFE_INTEGER);
+                const role =
+                    si === 0 ? 'Source' : si === totalSteps - 1 ? 'Sink' : 'Propagates via';
                 related.push(
                     new vscode.DiagnosticRelatedInformation(
                         new vscode.Location(stepUri, stepRange),
-                        step.message
+                        `${role}: ${step.message}`
                     )
                 );
             }
         }
         if (finding.witness && finding.witness.length > 0) {
             for (const wLine of finding.witness) {
+                let wUri = targetUri;
+                let wRange = range;
+                const locMatch = wLine.match(/^(.*?):L(\d+)\b/);
+                if (locMatch && locMatch[1] && !locMatch[1].includes('taintflow_temp_') && fs.existsSync(locMatch[1])) {
+                    wUri = vscode.Uri.file(locMatch[1]);
+                    const ln = Math.max(0, parseInt(locMatch[2], 10) - 1);
+                    wRange = new vscode.Range(ln, 0, ln, Number.MAX_SAFE_INTEGER);
+                }
                 related.push(
                     new vscode.DiagnosticRelatedInformation(
-                        new vscode.Location(targetUri, range),
+                        new vscode.Location(wUri, wRange),
                         wLine
                     )
                 );
@@ -1252,12 +1310,38 @@ class TaintFlowCodeActionProvider implements vscode.CodeActionProvider {
                     actions.push(traceAction);
                 }
 
+                // QuickFix: Insert inline suppression comment with reason placeholder
+                const cweDigits = f.cwe.replace(/^CWE-?/i, '');
+                const normCwe = /^\d+$/.test(cweDigits) ? `CWE-${cweDigits}` : f.cwe.toUpperCase();
+                const commentPrefix = document.languageId === 'python' ? '#' : '//';
+                const lineText = document.lineAt(findingLine).text;
+                const indent = lineText.match(/^\s*/)?.[0] ?? '';
+                const suppressAction = new vscode.CodeAction(
+                    `TaintFlow: Suppress [${normCwe}] on this line`,
+                    vscode.CodeActionKind.QuickFix
+                );
+                const edit = new vscode.WorkspaceEdit();
+                edit.insert(
+                    document.uri,
+                    new vscode.Position(findingLine, 0),
+                    `${indent}${commentPrefix} taintflow: ignore[${normCwe}] -- TODO: reason\n`
+                );
+                suppressAction.edit = edit;
+                suppressAction.isPreferred = false;
+                actions.push(suppressAction);
+
                 // QuickFix: Open Documentation
-                const docAction = new vscode.CodeAction('🛡 TaintFlow: Open CWE Documentation', vscode.CodeActionKind.QuickFix);
+                const docUrl = /^\d+$/.test(cweDigits)
+                    ? `https://cwe.mitre.org/data/definitions/${cweDigits}.html`
+                    : 'https://cwe.mitre.org/';
+                const docAction = new vscode.CodeAction(
+                    `TaintFlow: View ${normCwe} Guidance`,
+                    vscode.CodeActionKind.QuickFix
+                );
                 docAction.command = {
-                    title: 'Open CWE Documentation',
+                    title: `View ${normCwe} Guidance`,
                     command: 'vscode.open',
-                    arguments: [vscode.Uri.parse(`https://cwe.mitre.org/data/definitions/${f.cwe.replace('CWE-', '')}.html`)]
+                    arguments: [vscode.Uri.parse(docUrl)]
                 };
                 actions.push(docAction);
 

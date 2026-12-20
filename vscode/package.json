@@ -2,7 +2,7 @@
   "name": "taintflow-sast",
   "displayName": "TaintFlow SAST",
   "description": "Fast, Offline Static Application Security Testing (SAST) powered by Context-Sensitive Taint Analysis.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "publisher": "F1ZZ4N",
   "engines": {
     "vscode": "^1.85.0"
@@ -46,6 +46,7 @@
     "onCommand:taintflow.scanWorkspace",
     "onCommand:taintflow.openReport",
     "onCommand:taintflow.showKnowledgeGaps",
+    "onCommand:taintflow.draftModels",
     "onCommand:taintflow.rateExtension"
   ],
   "main": "./client/out/extension.js",
@@ -97,6 +98,11 @@
         "command": "taintflow.showKnowledgeGaps",
         "title": "TaintFlow: Show Knowledge Gaps",
         "icon": "$(info)"
+      },
+      {
+        "command": "taintflow.draftModels",
+        "title": "TaintFlow: Draft Custom YAML Models from Knowledge Gaps",
+        "icon": "$(file-code)"
       },
       {
         "command": "taintflow.rateExtension",
@@ -179,12 +185,11 @@
         "taintflow.intel.mode": {
           "type": "string",
           "enum": [
-            "off",
-            "shadow",
-            "on"
+            "on",
+            "shadow"
           ],
           "default": "on",
-          "description": "Persistent Incremental Semantic Intelligence mode ('on' merges summary-backed findings and bypass witnesses; 'shadow' runs telemetry diff; 'off' uses classic engine unchanged)."
+          "description": "Persistent Incremental Semantic Intelligence mode ('on' merges summary-backed findings and bypass witnesses; 'shadow' runs telemetry diff). Intel is always enabled."
         },
         "taintflow.intel.mutationMode": {
           "type": "string",
@@ -198,7 +203,7 @@
         "taintflow.intel.usePersistentDaemon": {
           "type": "boolean",
           "default": true,
-          "description": "Keep taintflow-cli daemon resident in the background when taintflow.intel.mode != 'off' for sub-second incremental did_save updates (falls back to CLI spawn on exit)."
+          "description": "Keep taintflow-cli daemon resident in the background for sub-second incremental did_save updates (falls back to CLI spawn on exit)."
         }
       }
     }

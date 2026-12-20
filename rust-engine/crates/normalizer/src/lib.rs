@@ -386,19 +386,88 @@ impl Normalizer {
                 if node.children.is_empty() {
                     NormalizedKind::Block(Vec::new())
                 } else {
-                    let try_body = self.convert(&node.children[0], language);
+                    let mut try_stmts = Vec::new();
                     let mut catch_clauses = Vec::new();
                     let mut finally_clause = None;
 
-                    for child in node.children.iter().skip(1) {
-                        if child.kind == NodeKind::CatchClause || child.raw.starts_with("except") {
+                    for child in &node.children {
+                        if matches!(&child.kind, NodeKind::Unknown(t) if t == "resource_specification")
+                        {
+                            for res in &child.children {
+                                if matches!(&res.kind, NodeKind::Unknown(t) if t == "resource") {
+                                    // `resource` named children: [type?, identifier, initializer]
+                                    let var_name = res
+                                        .children
+                                        .iter()
+                                        .find(|c| c.kind == NodeKind::Identifier)
+                                        .map(|c| c.raw.clone());
+                                    if let (Some(vname), Some(init)) = (var_name, res.children.last())
+                                    {
+                                        if init.kind != NodeKind::Identifier {
+                                            let lhs = NormalizedNode {
+                                                id: uuid::Uuid::new_v4().to_string(),
+                                                kind: NormalizedKind::Identifier(vname.clone()),
+                                                span: res.span.clone(),
+                                                raw: vname,
+                                            };
+                                            let rhs = self.convert(init, language);
+                                            try_stmts.push(NormalizedNode {
+                                                id: res.id.clone(),
+                                                kind: NormalizedKind::Assignment {
+                                                    lhs: Box::new(lhs),
+                                                    rhs: Box::new(rhs),
+                                                },
+                                                span: res.span.clone(),
+                                                raw: res.raw.clone(),
+                                            });
+                                            continue;
+                                        }
+                                    }
+                                    try_stmts.push(self.convert(res, language));
+                                } else {
+                                    try_stmts.push(self.convert(res, language));
+                                }
+                            }
+                        } else if child.kind == NodeKind::CatchClause
+                            || child.raw.starts_with("except")
+                        {
                             catch_clauses.push(self.convert(child, language));
-                        } else if child.raw.starts_with("finally") {
+                        } else if child.raw.starts_with("finally")
+                            || matches!(&child.kind, NodeKind::Unknown(t) if t == "finally_clause")
+                        {
                             finally_clause = Some(Box::new(self.convert(child, language)));
+                        } else if child.kind == NodeKind::Block && try_stmts.is_empty() {
+                            match self.convert(child, language).kind {
+                                NormalizedKind::Block(stmts) => try_stmts.extend(stmts),
+                                other => try_stmts.push(NormalizedNode {
+                                    id: child.id.clone(),
+                                    kind: other,
+                                    span: child.span.clone(),
+                                    raw: child.raw.clone(),
+                                }),
+                            }
+                        } else if child.kind == NodeKind::Block {
+                            // Block following `resource_specification`
+                            match self.convert(child, language).kind {
+                                NormalizedKind::Block(stmts) => try_stmts.extend(stmts),
+                                other => try_stmts.push(NormalizedNode {
+                                    id: child.id.clone(),
+                                    kind: other,
+                                    span: child.span.clone(),
+                                    raw: child.raw.clone(),
+                                }),
+                            }
                         } else {
                             catch_clauses.push(self.convert(child, language));
                         }
                     }
+
+                    let try_body = NormalizedNode {
+                        id: node.id.clone(),
+                        kind: NormalizedKind::Block(try_stmts),
+                        span: node.span.clone(),
+                        raw: node.raw.clone(),
+                    };
 
                     NormalizedKind::Try {
                         body: Box::new(try_body),

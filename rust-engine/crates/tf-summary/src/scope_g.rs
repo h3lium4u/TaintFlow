@@ -7,10 +7,11 @@
 use taint::CWE;
 use tf_arena::{DeterministicHasher, HashDigest, TaintMask};
 
+use crate::sink_args::{PosSel, SinkArgs};
 use crate::summarizer::cwe_to_mask;
 use crate::trust::TrustLevel;
 
-pub const SCOPE_G_CATALOG_VERSION: u32 = 4;
+pub const SCOPE_G_CATALOG_VERSION: u32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeGKind {
@@ -31,6 +32,7 @@ pub enum ScopeGKind {
     Sink {
         sink_mask: TaintMask,
         label: &'static str,
+        args: SinkArgs,
     },
 }
 
@@ -46,7 +48,7 @@ pub struct ScopeGEntry {
 }
 
 const fn mask_of_cwes(cwes: &[CWE]) -> TaintMask {
-    let mut bits = 0u32;
+    let mut bits = 0u128;
     let mut i = 0;
     while i < cwes.len() {
         bits |= cwe_to_mask(cwes[i]).0;
@@ -76,6 +78,9 @@ const SQLI_ONLY_MASK: TaintMask = mask_of_cwes(&[CWE::CWE89]);
 const URL_HEADER_MASK: TaintMask = mask_of_cwes(&[CWE::CWE113, CWE::CWE601]);
 const REDIRECT_ONLY_MASK: TaintMask = mask_of_cwes(&[CWE::CWE601]);
 const CMDI_ONLY_MASK: TaintMask = mask_of_cwes(&[CWE::CWE78]);
+const CWE532_ONLY_MASK: TaintMask = mask_of_cwes(&[CWE::CWE532]);
+const CWE94_ONLY_MASK: TaintMask = mask_of_cwes(&[CWE::CWE94]);
+const CWE22_ONLY_MASK: TaintMask = mask_of_cwes(&[CWE::CWE22]);
 
 pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
     // ── Java StringBuilder / StringBuffer ──────────────────────────────────
@@ -491,6 +496,42 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
     },
     ScopeGEntry {
         language: "java",
+        canonical_symbol: "Optional.map",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: Some(0),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Optional.flatMap",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: Some(0),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Optional.filter",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
         canonical_symbol: "Optional.orElse",
         trust: TrustLevel::Curated,
         kind: ScopeGKind::Propagator {
@@ -783,7 +824,7 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
             mutates_receiver: false,
             higher_order_arg_idx: None,
         },
-        allow_method_suffix: false,
+        allow_method_suffix: true,
     },
     ScopeGEntry {
         language: "java",
@@ -796,6 +837,123 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
             higher_order_arg_idx: None,
         },
         allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "UriComponentsBuilder.toUri",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "UriComponentsBuilder.newInstance",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "UriComponentsBuilder.scheme",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: true,
+            mutates_receiver: true,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "UriComponentsBuilder.host",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: true,
+            mutates_receiver: true,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "UriComponentsBuilder.pathSegment",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: true,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "CompletableFuture.supplyAsync",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: Some(0),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "CompletableFuture.runAsync",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: Some(0),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "EntityManager.createQuery",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE89]),
+            label: "Java EntityManager.createQuery JPQL (CWE89)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "EntityManager.createNativeQuery",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE89]),
+            label: "Java EntityManager.createNativeQuery SQL (CWE89)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "GroovyShell.evaluate",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE94]),
+            label: "Java GroovyShell.evaluate code injection (CWE94)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
     },
     ScopeGEntry {
         language: "java",
@@ -1123,10 +1281,10 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
         },
         allow_method_suffix: false,
     },
-    // ── Python Flask Curated Propagators & Sinks ───────────────────────────
+    // ── Python Flask / Django / FastAPI Curated Propagators & Sinks ────────
     ScopeGEntry {
         language: "python",
-        canonical_symbol: "flask.make_response",
+        canonical_symbol: "getattr",
         trust: TrustLevel::Curated,
         kind: ScopeGKind::Propagator {
             propagate_receiver: false,
@@ -1138,14 +1296,271 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
     },
     ScopeGEntry {
         language: "python",
+        canonical_symbol: "markupsafe.escape",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sanitizer {
+            kill_mask: XSS_ONLY_MASK,
+            label: "MarkupSafe escape",
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "flask.Response",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Flask Response (HTML XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "Response",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Flask/Werkzeug Response (HTML XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "werkzeug.wrappers.Response",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Werkzeug Response (HTML XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "flask.make_response",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Flask make_response (HTML XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
         canonical_symbol: "make_response",
         trust: TrustLevel::Curated,
-        kind: ScopeGKind::Propagator {
-            propagate_receiver: false,
-            propagate_args: true,
-            mutates_receiver: false,
-            higher_order_arg_idx: None,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Flask make_response (HTML XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
         },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "django.http.HttpResponse",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Django HttpResponse (HTML XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "HttpResponse",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Django HttpResponse (HTML XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "HTMLResponse",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "FastAPI/Starlette HTMLResponse (XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "fastapi.responses.HTMLResponse",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "FastAPI HTMLResponse (XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "starlette.responses.HTMLResponse",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Starlette HTMLResponse (XSS)",
+            args: SinkArgs::pos_kw(&[0], &["content", "response"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "jinja2.Template",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Jinja2 Template (SSTI/XSS)",
+            args: SinkArgs::pos_kw(&[0], &["source"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "from_string",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: XSS_ONLY_MASK,
+            label: "Jinja2 Environment.from_string (SSTI/XSS)",
+            args: SinkArgs::pos_kw(&[0], &["source"]),
+        },
+        allow_method_suffix: true,
+    },
+    // ── Python Sensitive Logging Sinks (CWE-532) ───────────────────────────
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logging.debug",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logging.debug (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logging.info",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logging.info (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logging.warning",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logging.warning (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logging.warn",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logging.warn (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logging.error",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logging.error (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logging.critical",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logging.critical (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logging.exception",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logging.exception (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logging.log",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logging.log (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logger.debug",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logger.debug (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logger.info",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logger.info (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logger.warning",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logger.warning (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logger.warn",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logger.warn (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logger.error",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logger.error (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logger.critical",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logger.critical (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "logger.exception",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Python logger.exception (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "app.logger.info",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Flask app.logger.info (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "app.logger.warning",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Flask app.logger.warning (CWE532)", args: SinkArgs::ANY },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "app.logger.error",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink { sink_mask: CWE532_ONLY_MASK, label: "Flask app.logger.error (CWE532)", args: SinkArgs::ANY },
         allow_method_suffix: false,
     },
     ScopeGEntry {
@@ -1179,6 +1594,7 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
         kind: ScopeGKind::Sink {
             sink_mask: XSS_ONLY_MASK,
             label: "Flask render_template_string (XSS/SSTI)",
+            args: SinkArgs::pos_kw(&[0], &["source"]),
         },
         allow_method_suffix: false,
     },
@@ -1189,6 +1605,7 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
         kind: ScopeGKind::Sink {
             sink_mask: XSS_ONLY_MASK,
             label: "Flask render_template_string (XSS/SSTI)",
+            args: SinkArgs::pos_kw(&[0], &["source"]),
         },
         allow_method_suffix: false,
     },
@@ -1199,6 +1616,7 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
         kind: ScopeGKind::Sink {
             sink_mask: REDIRECT_ONLY_MASK,
             label: "Flask redirect (Open Redirect CWE601)",
+            args: SinkArgs::pos_kw(&[0], &["location"]),
         },
         allow_method_suffix: false,
     },
@@ -1209,6 +1627,7 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
         kind: ScopeGKind::Sink {
             sink_mask: REDIRECT_ONLY_MASK,
             label: "Flask redirect (Open Redirect CWE601)",
+            args: SinkArgs::pos_kw(&[0], &["location"]),
         },
         allow_method_suffix: false,
     },
@@ -1746,6 +2165,107 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
     },
     ScopeGEntry {
         language: "python",
+        canonical_symbol: "ldap3.utils.conv.escape_filter_chars",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sanitizer {
+            kill_mask: mask_of_cwes(&[CWE::CWE90]),
+            label: "LDAP filter escaping",
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "ldap3.utils.conv.escape_dn_chars",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sanitizer {
+            kill_mask: mask_of_cwes(&[CWE::CWE90]),
+            label: "LDAP DN escaping",
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "os.popen",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE78]),
+            label: "os.popen shell execution",
+            args: SinkArgs::pos_kw(&[0], &["cmd"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "URI.create",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "HttpRequest.newBuilder",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "HttpRequest.uri",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: true,
+            mutates_receiver: true,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "HttpRequest.build",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "HttpClient.send",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE918]),
+            label: "Java HttpClient.send SSRF",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "HttpClient.sendAsync",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE918]),
+            label: "Java HttpClient.sendAsync SSRF",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
         canonical_symbol: "base64.urlsafe_b64decode",
         trust: TrustLevel::Curated,
         kind: ScopeGKind::Propagator {
@@ -2153,12 +2673,901 @@ pub const SCOPE_G_ENTRIES: &[ScopeGEntry] = &[
         },
         allow_method_suffix: true,
     },
+    // ── Java NIO Path / Files (CWE-22) & JDBC Parameter Binders ─────────────
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.readAllBytes",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.readAllBytes (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.readString",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.readString (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.readAllLines",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.readAllLines (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.lines",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.lines (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.write",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.write (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.writeString",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.writeString (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.newInputStream",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.newInputStream (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.newOutputStream",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.newOutputStream (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.newBufferedReader",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.newBufferedReader (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.newBufferedWriter",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.newBufferedWriter (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.copy",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.copy (CWE22)",
+            args: SinkArgs::pos(&[0, 1]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.move",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.move (CWE22)",
+            args: SinkArgs::pos(&[0, 1]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.delete",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.delete (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Files.deleteIfExists",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java Files.deleteIfExists (CWE22)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Path.resolve",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Path.normalize",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Path.toAbsolutePath",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Path.toRealPath",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "PreparedStatement.setString",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "PreparedStatement.setInt",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "PreparedStatement.setLong",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "PreparedStatement.setDouble",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "PreparedStatement.setBoolean",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "PreparedStatement.setObject",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    // ── Spring SpEL & Jackson Context Models ───────────────────────────────
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "SpelExpressionParser.parseExpression",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Expression.getValue",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: CWE94_ONLY_MASK,
+            label: "Spring SpEL Expression.getValue (CWE94)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "SpelExpression.getValue",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: CWE94_ONLY_MASK,
+            label: "Spring SpEL SpelExpression.getValue (CWE94)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "ObjectMapper.readValue",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    // ── Python JSON / Path / URL / DNS Stdlib Models ───────────────────────
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "json.loads",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "json.load",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "urllib.parse.urlparse",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "Path.resolve",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "Path.lstrip",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: true,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "yaml.safe_load",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "hmac.compare_digest",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "socket.gethostbyname",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "ipaddress.ip_address",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "os.path.basename",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sanitizer {
+            kill_mask: CWE22_ONLY_MASK,
+            label: "Python os.path.basename",
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "posixpath.basename",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sanitizer {
+            kill_mask: CWE22_ONLY_MASK,
+            label: "Python posixpath.basename",
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "ntpath.basename",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sanitizer {
+            kill_mask: CWE22_ONLY_MASK,
+            label: "Python ntpath.basename",
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "werkzeug.utils.secure_filename",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sanitizer {
+            kill_mask: CWE22_ONLY_MASK,
+            label: "Werkzeug secure_filename",
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Path.getFileName",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sanitizer {
+            kill_mask: CWE22_ONLY_MASK,
+            label: "Java Path.getFileName",
+        },
+        allow_method_suffix: true,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Paths.get",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Path.of",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "java.net.URL",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "URL",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "java.beans.XMLDecoder",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE502]),
+            label: "Java XMLDecoder (CWE502)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "XMLDecoder",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE502]),
+            label: "Java XMLDecoder (CWE502)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "InitialContext.lookup",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE90]),
+            label: "Java InitialContext.lookup JNDI (CWE90)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Context.lookup",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE90]),
+            label: "Java Context.lookup JNDI (CWE90)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "DirContext.lookup",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE90]),
+            label: "Java DirContext.lookup JNDI (CWE90)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "re.compile",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE400]),
+            label: "Python re.compile (CWE400)",
+            args: SinkArgs::pos_kw(&[0], &["pattern"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "regex.compile",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE400]),
+            label: "Python regex.compile (CWE400)",
+            args: SinkArgs::pos_kw(&[0], &["pattern"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Filters.where",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE943]),
+            label: "MongoDB Filters.where (CWE943)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Document.parse",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE943]),
+            label: "MongoDB Document.parse (CWE943)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "BasicDBObject.parse",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE943]),
+            label: "MongoDB BasicDBObject.parse (CWE943)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Filters.eq",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Filters.in",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "StringReader",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "java.io.StringReader",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    // ── Java java.io.File constructors & filesystem probe/mutation sinks ───
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "File",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "java.io.File",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: true,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "File.exists",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java File.exists (CWE22)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "File.isFile",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java File.isFile (CWE22)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "File.isDirectory",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java File.isDirectory (CWE22)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "File.delete",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java File.delete (CWE22)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "File.mkdir",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java File.mkdir (CWE22)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "File.mkdirs",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java File.mkdirs (CWE22)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "File.createNewFile",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE22]),
+            label: "Java File.createNewFile (CWE22)",
+            args: SinkArgs::RECEIVER,
+        },
+        allow_method_suffix: false,
+    },
+    // ── Python Email / SMTP delivery status (clean return) ─────────────────
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "emails.message.Message.send",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "emails.Message.send",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "asyncio.create_subprocess_shell",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE78]),
+            label: "Python asyncio.create_subprocess_shell (CWE78)",
+            args: SinkArgs::pos_kw(&[0], &["cmd"]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "java",
+        canonical_symbol: "Class.forName",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Sink {
+            sink_mask: mask_of_cwes(&[CWE::CWE470]),
+            label: "Java Class.forName unsafe reflection (CWE470)",
+            args: SinkArgs::pos(&[0]),
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "smtplib.SMTP.sendmail",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "smtplib.SMTP.send_message",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "smtplib.SMTP_SSL.sendmail",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
+    ScopeGEntry {
+        language: "python",
+        canonical_symbol: "smtplib.SMTP_SSL.send_message",
+        trust: TrustLevel::Curated,
+        kind: ScopeGKind::Propagator {
+            propagate_receiver: false,
+            propagate_args: false,
+            mutates_receiver: false,
+            higher_order_arg_idx: None,
+        },
+        allow_method_suffix: false,
+    },
 ];
 
 /// Read-only offline Scope G library summary catalog.
 pub struct ScopeGCatalog;
 
 impl ScopeGCatalog {
+    /// Returns all compiled-in Scope G entries (used by shadowing & gating audits).
+    pub fn all_entries() -> &'static [ScopeGEntry] {
+        SCOPE_G_ENTRIES
+    }
+
     /// Deterministic BLAKE3 digest over `(SCOPE_G_CATALOG_VERSION, entries)` for epoch keying.
     pub fn version_digest() -> HashDigest {
         let mut h = DeterministicHasher::new("tf-summary.scope-g-catalog.v1");
@@ -2171,7 +3580,7 @@ impl ScopeGCatalog {
             match e.kind {
                 ScopeGKind::Sanitizer { kill_mask, label } => {
                     h.update_u8(1);
-                    h.update_u32(kill_mask.0);
+                    h.update_u128(kill_mask.0);
                     h.update_str(label);
                 }
                 ScopeGKind::Propagator {
@@ -2186,10 +3595,20 @@ impl ScopeGCatalog {
                     h.update_u8(u8::from(mutates_receiver));
                     h.update_u32(higher_order_arg_idx.unwrap_or(u32::MAX as usize) as u32);
                 }
-                ScopeGKind::Sink { sink_mask, label } => {
+                ScopeGKind::Sink { sink_mask, label, args } => {
                     h.update_u8(3);
-                    h.update_u32(sink_mask.0);
+                    h.update_u128(sink_mask.0);
                     h.update_str(label);
+                    match args.pos {
+                        PosSel::Any => h.update_u8(0),
+                        PosSel::None => h.update_u8(1),
+                        PosSel::Only(idxs) => {
+                            h.update_u8(2);
+                            for &i in idxs { h.update_u32(i as u32); }
+                        }
+                    }
+                    for &k in args.kw { h.update_str(k); }
+                    h.update_u8(u8::from(args.receiver));
                 }
             }
         }

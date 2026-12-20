@@ -1,0 +1,93 @@
+pack: builtin-python-config
+version: 2
+
+ast_rules:
+  - id: py-django-debug-true
+    lang: python
+    kind: assignment
+    names: ["DEBUG"]
+    cwe: "CWE-489"
+    severity: "HIGH"
+    message: "Insecure setting 'DEBUG = True' weakens production security protections."
+    arg_regex_any:
+      - '=\s*True\s*(?:#.*)?$'
+
+  - id: py-django-allowed-hosts-wildcard
+    lang: python
+    kind: assignment
+    names: ["ALLOWED_HOSTS"]
+    cwe: "CWE-489"
+    severity: "MEDIUM"
+    message: "Insecure setting 'ALLOWED_HOSTS' allows wildcard '*' hosts."
+    arg_regex_any:
+      - '["'']\*["'']'
+
+  - id: py-django-cookie-insecure
+    lang: python
+    kind: assignment
+    names: ["SESSION_COOKIE_SECURE", "CSRF_COOKIE_SECURE"]
+    cwe: "CWE-489"
+    severity: "MEDIUM"
+    message: "Insecure cookie setting disables the Secure attribute."
+    arg_regex_any:
+      - '=\s*False\s*(?:#.*)?$'
+
+  - id: py-server-run-debug
+    lang: python
+    kind: call
+    callees: [".run"]
+    cwe: "CWE-489"
+    severity: "HIGH"
+    message: "Web server invoked with debug=True, which can expose interactive debuggers and stack traces in production."
+    arg_regex_any:
+      - '(?i)\bdebug\s*=\s*true\b'
+
+  - id: py-server-run-wildcard-host
+    lang: python
+    kind: call
+    callees: [".run"]
+    cwe: "CWE-489"
+    severity: "MEDIUM"
+    message: "Web server binds to all network interfaces (0.0.0.0); bind explicitly to a trusted interface in production."
+    arg_regex_any:
+      - '(?i)\bhost\s*=\s*["'']0\.0\.0\.0["'']'
+    unless:
+      - scope: call
+        regex: '(?i)\bdebug\s*=\s*true\b'
+
+  - id: py-csrf-exempt
+    lang: python
+    kind: decorator
+    names: ["csrf_exempt"]
+    cwe: "CWE-352"
+    severity: "HIGH"
+    message: "View decorated with @csrf_exempt disables CSRF verification."
+
+  - id: py-except-pass
+    lang: python
+    kind: except_handler
+    cwe: "CWE-390"
+    severity: "LOW"
+    message: "Broad or bare exception handler silently swallows errors without logging, rethrowing, or recovery."
+    header_regex: '^except(?:\s*:|\s+(?:Exception|BaseException)\b.*:)$'
+    body_empty_or_regex: '^(?:pass|\.\.\.)?$'
+
+  - id: py-assert-security
+    lang: python
+    kind: assert
+    cwe: "CWE-617"
+    severity: "MEDIUM"
+    message: "assert statements are stripped when Python runs with -O; raise an explicit exception for authorization/security checks."
+    arg_regex_any:
+      - '(?i)(admin|auth|role|perm|token|signature|owner|verified|access|tenant|csrf)'
+
+  - id: py-chmod-world-writable
+    lang: python
+    kind: call
+    callees: ["chmod"]
+    cwe: "CWE-732"
+    severity: "HIGH"
+    message: "chmod() grants world-writable permission bits; restrict to least privilege (e.g. 0o600/0o640)."
+    arg_regex_any:
+      - '(?i)chmod\s*\([^,]+,\s*0o?[0-7]*[2367]\s*[,)]'
+      - '(?i)(S_IWOTH|OTHERS_WRITE)'

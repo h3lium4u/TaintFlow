@@ -1,0 +1,125 @@
+pack: builtin-java
+version: 1
+
+sinks:
+  - lang: java
+    callees:
+      - "XPath.evaluate"
+      - "XPath.compile"
+      - "XPathExpression.evaluate"
+    cwe: "CWE-643"
+    args: [0]
+    trust: "Curated"
+
+  - lang: java
+    callees:
+      - "MongoTemplate.find"
+      - "MongoTemplate.findOne"
+      - "MongoTemplate.findAllAndRemove"
+      - "MongoTemplate.count"
+      - "MongoTemplate.exists"
+      - "MongoTemplate.remove"
+    cwe: "CWE-943"
+    args: [0]
+    trust: "Curated"
+
+  - lang: java
+    callees:
+      - "DirContext.search"
+      - "InitialDirContext.search"
+      - "LdapContext.search"
+    cwe: "CWE-90"
+    args: [0, 1]
+    trust: "Curated"
+
+  - lang: java
+    callees:
+      - "RestTemplate.getForObject"
+      - "RestTemplate.getForEntity"
+      - "RestTemplate.postForObject"
+      - "RestTemplate.postForEntity"
+      - "RestTemplate.exchange"
+      - "RestTemplate.execute"
+    cwe: "CWE-918"
+    args: [0]
+    trust: "Curated"
+
+  - lang: java
+    callees:
+      - "ScriptEngine.eval"
+      - "Compilable.compile"
+    cwe: "CWE-94"
+    args: [0]
+    trust: "Curated"
+
+propagators:
+  - lang: java
+    callee: "BasicQuery"
+    args: [0]
+    propagate_receiver: false
+    mutates_receiver: false
+    trust: "Curated"
+
+  - lang: java
+    callees:
+      - "List.iterator"
+      - "ArrayList.iterator"
+      - "LinkedList.iterator"
+      - "Set.iterator"
+      - "HashSet.iterator"
+      - "LinkedHashSet.iterator"
+      - "TreeSet.iterator"
+      - "Collection.iterator"
+      - "Iterable.iterator"
+      - "Queue.iterator"
+      - "Deque.iterator"
+      - "List.listIterator"
+      - "ArrayList.listIterator"
+      - "LinkedList.listIterator"
+      - "Vector.iterator"
+      - "Iterator.next"
+      - "ListIterator.next"
+    propagate_receiver: true
+    trust: "Curated"
+    allow_method_suffix: true
+
+clean_calls:
+  - lang: java
+    callee: "XPath.setXPathVariableResolver"
+    allow_method_suffix: true
+  - lang: java
+    callee: "Criteria.where"
+  - lang: java
+    callee: "Criteria.is"
+  - lang: java
+    callee: "Query.query"
+
+safe_receivers:
+  - lang: java
+    role: "filewriter"
+    types:
+      - "ByteArrayOutputStream"
+      - "BufferedOutputStream"
+      - "DataOutputStream"
+      - "StringWriter"
+      - "CharArrayWriter"
+      - "FileWriter"
+      - "FileOutputStream"
+      - "BufferedWriter"
+      - "OutputStreamWriter"
+      - "RandomAccessFile"
+      - "FileChannel"
+
+  - lang: java
+    role: "output_param"
+    types:
+      - "PrintWriter"
+      - "Writer"
+      - "JspWriter"
+      - "PrintStream"
+      - "OutputStream"
+      - "ServletOutputStream"
+      - "HttpServletResponse"
+      - "ServletResponse"
+      - "Logger"
+    factories: []
