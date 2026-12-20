@@ -2,9 +2,9 @@ name: Continuous Integration
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, release/v1.0.0 ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, release/v1.0.0 ]
 
 jobs:
   rust_and_vscode:

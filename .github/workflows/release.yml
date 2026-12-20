@@ -163,6 +163,9 @@ jobs:
     name: Create Release & Publish Extensions
     needs: [verify_version, build]
     runs-on: ubuntu-latest
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
     steps:
       - name: Download all VSIX artifacts
         uses: actions/download-artifact@v4
@@ -188,8 +191,6 @@ jobs:
 
       - name: Publish to VS Code Marketplace (if VSCE_PAT set)
         if: needs.verify_version.outputs.should_publish == 'true' && env.VSCE_PAT != ''
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
         shell: bash
         run: |
           for v in dist/*.vsix; do
@@ -199,8 +200,6 @@ jobs:
 
       - name: Publish to Open VSX Registry (if OVSX_PAT set)
         if: needs.verify_version.outputs.should_publish == 'true' && env.OVSX_PAT != ''
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
         shell: bash
         run: |
           for v in dist/*.vsix; do
